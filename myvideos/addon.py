@@ -19,7 +19,7 @@ class Filter:
     def __init__(self):
         self.store, self.checked, self.alive = None, 0.0, 0.0
         # Until the database is read, nothing on YouTube is allowed
-        self.settings, self.allowed = dict(DEFAULTS), frozenset()
+        self.settings = dict(DEFAULTS)
 
     def refresh(self):
         now = time.monotonic()
@@ -28,7 +28,8 @@ class Filter:
         self.checked = now
         try:
             self.store = self.store or Store()
-            self.settings, self.allowed = self.store.settings(), self.store.library()
+            self.settings = self.store.settings()
+            self.store.library()
             if now - self.alive > 20:
                 self.alive = now
                 self.store.path.with_name("filter.alive").touch()
@@ -42,8 +43,9 @@ class Filter:
 
     def request(self, flow: http.HTTPFlow):
         self.refresh()
-        r = flow.request
-        if not rules.may_request(r.pretty_host, r.path, r.get_text, self.settings, flow.client_conn.peername[0], self.allowed):
+        r, client = flow.request, flow.client_conn.peername[0]
+        allowed = self.store.view(client) if self.store else ()
+        if not rules.may_request(r.pretty_host, r.path, r.get_text, self.settings, client, allowed):
             flow.response = http.Response.make(403, "Blocked by your family's video filter", {"Content-Type": "text/plain"})
 
 

@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
@@ -26,7 +26,7 @@ def entry(vid, **more):
     return {"id": vid, "title": f"T {vid}", "duration": 65, "playlist_channel": "One", **more}
 
 
-PARENT_PAGES = ("/parent", "/parent/add", "/parent/channels", "/parent/videos", "/parent/videos?show=blocked", "/parent/videos?show=picked",
+PARENT_PAGES = ("/parent", "/parent/add", "/parent/channels", "/parent/devices", "/parent/device?of=new", "/parent/videos", "/parent/videos?show=blocked", "/parent/videos?show=picked",
                 "/parent/time", "/parent/rewards", "/parent/report", "/parent/words", "/parent/cleanup", "/parent/settings")
 
 
@@ -612,6 +612,7 @@ class WebTest(Base):
         self.store.add_time("127.0.0.1", A, 300)
         self.store.add_time("127.0.0.1", B, 60)
         self.ask("POST", "/parent/device", {"device": "127.0.0.1", "name": "<i>Tablet"})
+        self.assertEqual(self.store.settings()["device_lists"], {})  # a name alone changes nothing else
         page = self.ask("GET", "/parent/report").text
         self.assertIn("&lt;b&gt;Bunny", page)
         self.assertIn("&lt;i&gt;Tablet", page)
@@ -636,6 +637,95 @@ class WebTest(Base):
         self.assertNotIn(C, self.ask("GET", "/parent/videos").text)
         self.ask("POST", "/parent/videos", {"id": C, "do": "clear", "show": "blocked"})
         self.assertIn(C, self.store.library())
+
+    def test_lists_for_devices(self):
+        two, D = "https://www.youtube.com/@two", "ddddddddddd"
+        with self.store.write() as db:
+            for n, (vid, url, short) in enumerate(((C, CHANNEL, 0), (D, two, 0), ("eeeeeeeeeee", CHANNEL, 1))):
+                db.execute("INSERT OR IGNORE INTO channels (url, name) VALUES (?, ?)", (url, url[-3:]))
+                db.execute("INSERT INTO videos (id, title, source, short, seq) VALUES (?, ?, ?, ?, ?)", (vid, vid, url, short, 50 + n))
+        self.store.recommend([D])
+        me = "127.0.0.1"
+        sees = lambda: {v for v in (A, B, C, D, "eeeeeeeeeee") if self.ask("GET", f"/watch/{v}").status == 200}
+        self.assertEqual(len(sees()), 5)
+        self.ask("GET", "/")
+        self.assertEqual(self.ask("POST", "/parent/device", {"device": me, "which": "some"}).headers["Location"], "/parent")  # parents only
+        self.sign_in()
+        self.assertIn(me, self.ask("GET", "/parent/devices").text)  # there before it has watched anything
+        self.ask("POST", "/parent/device", {"device": me, "name": "Grandpa", "which": "some", "channel": [CHANNEL, "https://nothing"]})
+        self.assertEqual(self.store.settings()["device_lists"], {me: {"channels": [CHANNEL], "singles": False, "shorts": False, "paused": False, "words": []}})
+        self.assertEqual(sees(), {C})
+        for path in ("/", "/cards", f"/cards?ids={A},{B},{C},{D}", "/cards?short=1", "/status", "/you", "/shorts"):
+            page = self.ask("GET", path).text
+            for hidden in (A, B, D, "eeeeeeeeeee", ">Shorts</a>"):
+                self.assertNotIn(hidden, page, path)
+        self.store.save_settings(paused=True)
+        self.assertNotIn(">Shorts</a>", self.ask("GET", "/").text)
+        self.store.save_settings(paused=False)
+        # New devices have their own setting; this one keeps its list until it is forgotten
+        self.ask("POST", "/parent/device", {"device": "new", "which": "some", "channel": two, "singles": "on", "shorts": "on"})
+        self.assertEqual(sees(), {C})
+        self.assertEqual(set(self.store.library_for("10.0.0.9")), {A, B, D})
+        self.assertIn("1 channel, no Shorts", self.ask("GET", "/parent/devices").text)
+        self.ask("POST", "/parent/device", {"device": me, "do": "forget"})
+        self.assertEqual(sees(), {A, B, D})
+        self.ask("POST", "/parent/device", {"device": me, "which": "all", "shorts": "on"})
+        self.assertEqual(len(sees()), 5)
+        self.assertIn("bad=", self.ask("POST", "/parent/device", {"device": "10.1.1.1", "which": "all"}).headers["Location"])
+        self.store.save_settings(parent_ips=[me], device_lists={"new": {"channels": [], "singles": False, "shorts": False}})
+        self.assertEqual(len(sees()), 5)  # a parent's own device sees everything
+        self.assertEqual(self.store.view("::ffff:10.0.0.9"), {})
+
+    def test_rules_for_devices(self):
+        me, other = "127.0.0.1", "10.0.0.9"
+        self.ask("GET", "/")
+        self.store.save_settings(daily_limit=30)
+        self.sign_in()
+        save = lambda **f: self.ask("POST", "/parent/device", {"device": me, "which": "all", "shorts": "on", **f}).headers["Location"]
+        state = lambda: json.loads(self.ask("GET", "/status").text)
+        now = datetime.now()
+        soon, later = ((now + timedelta(hours=n)).strftime("%H:%M") for n in (2, 3))
+
+        save()  # nothing chosen: as in the house
+        self.assertEqual(state()["left"], 1800)
+        save(daily_limit="0")
+        self.assertNotIn("left", state())
+        save(daily_limit="60")
+        self.assertEqual(state()["left"], 3600)
+        self.assertIn("1 h a day", self.ask("GET", "/parent/devices").text)
+
+        save(paused="on")
+        self.assertFalse(state()["open"])
+        self.assertIn("paused", self.ask("GET", "/").text)
+        self.ask("POST", "/parent/bonus", {"minutes": 15})  # for all: a device you paused stays paused
+        self.assertFalse(state()["open"])
+        self.assertTrue(rules.is_open(self.store.settings(), client=other))
+        self.ask("POST", "/parent/bonus", {"minutes": 0})
+
+        self.assertIn("bad=", save(hours="own", start=soon, end=soon))
+        save(hours="own", start=soon, end=later)
+        self.assertFalse(state()["open"])
+        settings = self.store.settings()
+        self.assertFalse(rules.passes_untouched("r1.googlevideo.com", settings, "::ffff:" + me))  # the network filter agrees
+        self.assertTrue(rules.passes_untouched("r1.googlevideo.com", settings, other))
+        self.ask("POST", "/parent/bonus", {"device": me, "minutes": 15})  # for this device only
+        self.assertTrue(state()["open"])
+        self.assertEqual(list(self.store.settings()["device_bonus"]), [me])
+        self.assertIn("Extra time", self.ask("GET", f"/parent/device?of={me}").text)
+        self.ask("POST", "/parent/bonus", {"device": me, "minutes": 0})
+        self.assertFalse(state()["open"])
+        self.store.save_settings(hours=[soon, later])
+        save(hours="always")
+        self.assertTrue(state()["open"])
+        self.assertFalse(rules.is_open(self.store.settings(), client=other))
+
+        self.store.save_settings(hours=None)
+        title = self.store.library()[A].title
+        save(words=title)
+        self.assertEqual(self.ask("GET", f"/watch/{A}").status, 404)
+        self.assertIn(A, self.store.library_for(other))
+        page = self.ask("GET", f"/parent/device?of={me}").text
+        self.assertIn(pages.h(title), page)
 
     def test_requests_and_messages(self):
         for n in range(7):

@@ -88,6 +88,10 @@ DEFAULTS = {
     "clips": {},            # {reminder: {"id", "type"}}: a parent's own recording, kept in clips/
     "report": False,        # remember which videos were watched
     "device_names": {},     # {address: name}
+    # Rules of one device: {address or "new": {"channels": [url] or None for all, "singles": bool, "shorts": bool,
+    # "words": [never shown here], "paused": bool, and "hours" and "daily_limit" only where they differ from the house}}.
+    # "new" holds for every device without its own entry
+    "device_lists": {},
     "blocked_words": [],    # titles with these are not shown
     "cleanup": {"views": 0, "days": 0, "every": 1},  # remove after so many views or days (0 = off), and days between runs
     "cleaned": {"at": 0, "count": 0},  # the last clean-up
@@ -110,6 +114,16 @@ class Video:
     published: int = 0
     recommended: int = 0
     note: str = ""
+    source: str = ""
+
+
+def sees(rule, video):
+    """Does a device with this entry of "device_lists" see the video?"""
+    if video.short and not rule["shorts"]:
+        return False
+    if rule["channels"] is not None and not (video.source in rule["channels"] if video.source else rule["singles"]):
+        return False
+    return not rules.blocked_word(video.title, rule.get("words", ()))
 
 
 class Store:
@@ -118,6 +132,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._library = (None, {}, {})
+        self._lists, self._views = {}, {}  # device_lists, and the library as each entry leaves it
         self._checked = (None, {})  # blocked words, {title: the word in it}
         with self.read() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -206,7 +221,8 @@ class Store:
                         WHERE v.state = 'ok' AND v.problem = 0
                         ORDER BY ROW_NUMBER() OVER (PARTITION BY v.source, v.short ORDER BY v.seq DESC), v.seq DESC""").fetchall()
                     # A parent's own choices are always shown: single videos they added, recommended or cleared
-                    words = self.settings()["blocked_words"]
+                    settings = self.settings()
+                    words, self._lists, self._views = settings["blocked_words"], settings["device_lists"], {}
                     # Comparing words is slow and titles rarely change, so only new titles are checked
                     known = self._checked[1] if words == self._checked[0] else {}
                     titles = {r["title"] for r in rows if r["source"]} if words else ()
@@ -215,9 +231,26 @@ class Store:
                                and (word := self._checked[1][r["title"]])}
                     self._library = (revision, {
                         r["id"]: Video(r["id"], r["title"] or "Video", r["category"], r["channel"], bool(r["short"]), r["duration"],
-                                       r["published"], r["recommended"], r["note"])
+                                       r["published"], r["recommended"], r["note"], r["source"])
                         for r in rows if r["id"] not in blocked}, blocked)
             return self._library[1]
+
+    def library_for(self, device):
+        """The part of the library that this device sees."""
+        self.library()
+        return self.view(device)
+
+    def view(self, device):
+        """The same as last loaded, for the network filter, which asks very often."""
+        with self._lock:
+            everything = self._library[1]
+            name = device.removeprefix("::ffff:")
+            name = name if name in self._lists else "new"
+            if name not in self._lists:
+                return everything
+            if name not in self._views:
+                self._views[name] = {i: v for i, v in everything.items() if sees(self._lists[name], v)}
+            return self._views[name]
 
     def blocked(self):
         """{id: word} of videos kept away because of a word in the title."""
@@ -305,6 +338,11 @@ class Store:
         """Also true for one that was removed while a child has it open."""
         with self.read() as db:
             return db.execute("SELECT 1 FROM videos WHERE id = ?", (vid,)).fetchone() is not None
+
+    def seen(self, device):
+        """Lets parents find a device before it has watched anything."""
+        with self.read() as db:
+            db.execute("INSERT OR IGNORE INTO watched VALUES (?, ?, '', 0, 0)", (day(), device))
 
     def used_today(self, device):
         with self.read() as db:

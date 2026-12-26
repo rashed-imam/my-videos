@@ -14,6 +14,7 @@ A private video page for children that plays **only what their parents allow**. 
 |---|---|
 | **Choose** | Find channels by name, paste links, or load a list from a text file, CSV or GitHub. Sort them into categories. |
 | **Limit** | Minutes a day for each device, video hours, a pause button, extra time. |
+| **Per device** | Own channels, Shorts on or off, own blocked words, daily limit, hours and pause for each phone or tablet. |
 | **Remind** | Messages before time runs out, also in your own recorded voice. |
 | **Reward** | Coupons: a task done earns extra minutes. |
 | **Guide** | Recommend videos with a note, block words in titles, approve new videos first. |
@@ -78,6 +79,19 @@ and a message slides in on every open page or app within about 20 seconds. **Rec
 The page enforces the daily limit, not the network filter. At home a device is known by its network address, so reserve addresses in the router.
 Recordings are in `/var/lib/myvideos/clips` and are not part of the daily database copy.
 
+## Different rules for each device
+
+On the parent page, open **Devices** and press **Change** next to a phone or tablet. For each one you choose:
+
+- **Channels:** all of them, or only the ones you tick.
+- **Shorts:** on or off. Off removes the Shorts tab, and Shorts from Home and the search. Useful for anyone who gets stuck in them, of any age.
+- **Time:** a daily limit and video hours of its own, a pause for this device only, and extra minutes for this device only.
+- **Words:** titles that are never shown there, on top of the blocked words for every device.
+
+What you leave at **Same as every device** follows the **Time** page. **New devices** holds the rules for every device you have not set up:
+pause them there, and a device shows nothing until you have looked at it. A new family code makes every device outside your home a new one, so set them up again after that.
+These rules are for this page and its app. The YouTube, Facebook, Instagram and TikTok apps have their own short videos: remove or block those on the phone itself, with Family Link, Screen Time or Digital Wellbeing.
+
 ## Remove watched and old videos
 
 On the parent page, open **Videos > Clean-up**. Choose after how many full views a video is removed, how old channel videos may get, and whether to clean up every day, week or month.
@@ -102,7 +116,7 @@ and VPNs avoid any home filter, so also block the YouTube app with Family Link o
 
 `--online` puts an HTTPS server (Caddy) in front and closes port 8000 to the internet. Every phone enters the **family code** once;
 after that it is known as its own device, with its own daily limit. A new code under **Settings** signs all of them out.
-Type the code in yourself: a child who knows it can enter it again to be a new device, with a new daily limit.
+Type the code in yourself: someone who knows it can enter it again to be a new device. Strict rules for **Devices > New devices** take away the reason to.
 
 - Open ports 80 and 443 in the provider's firewall. Nothing else, apart from SSH, needs to be open.
 - With your own name: `--online videos.example.com`, after pointing the name at the server. Without one, you get a free `sslip.io` name made from the server's address.
@@ -128,7 +142,7 @@ If devices lose the internet, set their gateway (or the router's DHCP) back to t
   [yt-dlp](https://github.com/yt-dlp/yt-dlp), which YouTube's terms may not allow and which YouTube can block, most often on servers in data centres. Videos already in the list keep playing then. Decide for yourself whether that is acceptable to you.
 - **No tool replaces a parent.** You choose channels, and a channel can publish something you would not. Use blocked words or **Ask me before showing new videos**, and look in now and then.
 - **Privacy:** everything stays in one SQLite file on your computer. The page counts minutes; it remembers which videos were watched only if you turn the report on. YouTube still sees the videos that a device plays.
-- **Limits a child could get around:** someone who knows the family code can enter it again and count as a new device. Keep the code to yourself.
+- **Limits a child could get around:** someone who knows the family code can enter it again and count as a new device. Keep the code to yourself, and give new devices strict rules.
 
 ## How it works
 

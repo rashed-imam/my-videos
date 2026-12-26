@@ -5,6 +5,7 @@ from html import escape as h
 from urllib.parse import quote, urlencode
 
 from . import __version__
+from .rules import device_rule, for_device
 
 NOCOOKIE = "https://www.youtube-nocookie.com"
 PAGE_SIZE, UP_NEXT = 40, 20
@@ -52,6 +53,8 @@ def _document(title, body, page, scripts="app.js"):
 def layout(body, page="", library=None, title="My Videos"):
     first_short = next((v.id for v in shorts(library or {})), None)
     links = [("home", "/", "Home"), ("shorts", f"/watch/{first_short}" if first_short else "/shorts", "Shorts"), ("you", "/you", "You")]
+    if library is not None and not first_short:
+        del links[1]  # also for a device whose Shorts are off
     nav = "".join(f'<a href="{url}"{" aria-current=page" if page == name else ""}>{icon(name)}{text}</a>' for name, url, text in links)
     return _document(title, (
         f'<header><a class="logo" href="/" aria-label="My Videos home">{icon("logo")}<b>My Videos</b></a>'
@@ -63,14 +66,14 @@ def message(title, text, link=True):
     return f'<div class="message"><h1>{h(title)}</h1><p>{h(text)}</p>{"<a href=/>Back to My Videos</a>" if link else ""}</div>'
 
 
-def closed(settings, limit_reached=False, tasks=()):
+def closed(settings, limit_reached=False, tasks=(), library=None):
     if limit_reached:
         text = f"You have watched your {spoken(settings['daily_limit'] * 60)} for today. See you tomorrow!"
     elif settings["paused"]:
         text = "A parent has paused videos for now."
     else:
         text = f"Videos are open from {clock_time(settings['hours'][0])} to {clock_time(settings['hours'][1])}."
-    return layout(message("Video time is over", text, link=False) + earn(tasks) + ask_box("Ask for more time", "More time, please"), "closed")
+    return layout(message("Video time is over", text, link=False) + earn(tasks) + ask_box("Ask for more time", "More time, please"), "closed", library)
 
 
 def earn(tasks):
@@ -86,6 +89,7 @@ def gate(notice=""):
     problem = f'<p role="alert"><b>{h(notice)}</b></p>' if notice else ""
     return layout(f'<div class="message"><h1>Family code</h1><p>Ask a parent for the code. This device needs it once.</p>{problem}</div>'
                   '<form class="redeem gate" method="post" action="/enter"><input name="code" maxlength="20" required autofocus aria-label="Family code" autocomplete="off" autocapitalize="characters">'
+                  '<input name="name" class="name" maxlength="30" placeholder="Whose device? (optional)" aria-label="Whose device is this?" autocomplete="off">'
                   '<button>Open</button></form><p class="message"><a href="/parent">Parent page</a> <a class="app-settings" href="/app-settings" hidden>App settings</a></p>', "gate")
 
 
@@ -248,7 +252,7 @@ def _shorts(v, library, origin):
 # Parent pages ---------------------------------------------------------------
 
 def _parent(body, tab="", notice="", bad=False):
-    tabs = [("", "Home"), ("videos", "Videos"), ("channels", "Channels"), ("time", "Time"), ("rewards", "Rewards"), ("report", "Report"), ("settings", "Settings")]
+    tabs = [("", "Home"), ("videos", "Videos"), ("channels", "Channels"), ("devices", "Devices"), ("time", "Time"), ("rewards", "Rewards"), ("report", "Report"), ("settings", "Settings")]
     nav = "".join(f'<a href="/parent{"/" + t if t else ""}"{" aria-current=page" if t == tab else ""}>{name}</a>' for t, name in tabs)
     note = f'<p class="notice{" bad" if bad else ""}" role="status">{h(notice)}</p>' if notice else ""
     return _document("Parent page", (
@@ -320,7 +324,7 @@ def parent_home(data, s, devices, requests, notice, bad):
     shown = s["message"] if s["message"] and s["message"]["until"] > now else None
     ready = "".join(f'<button class="plain" name="text" value="{m}" formnovalidate>{m}</button>' for m in MESSAGES)
     current = f'<div class="inline"><span>On screen: <b>{h(shown["text"])}</b></span>{_button("/parent/message", "Take it down", text="")}</div>' if shown else ""
-    watching = "".join(f"<li>{_device_row(d, s['daily_limit'])}</li>" for d in devices if d["today"] or d["now"])
+    watching = "".join(f"<li>{_device_row(d, for_device(s, d['device'])['daily_limit'])}</li>" for d in devices if d["today"] or d["now"])
     watching = f'<ul class="list">{watching}</ul>' if watching else '<p class="dim">Nobody has watched today.</p>'
     facts = [("Videos children can see", f"{data['shown']:,}"), ("Recommended now", data["picks"]), ("Allowed channels", data["channels"]),
              ("Channel crawler", data["crawler"]), ("Network filter", data["filter"])]
@@ -353,23 +357,96 @@ def parent_add(categories, notice, bad, links=""):
         'The subscriptions.csv from Google Takeout works too. Channels you already have stay as they are.</p>', "add", notice, bad)
 
 
-def parent_time(s, devices, notice, bad):
+def _limits(chosen):
+    return "".join(f'<option value="{m}"{" selected" if m == chosen else ""}>{spoken(m * 60) if m else "No limit"}</option>'
+                   for m in sorted({0, 15, 30, 45, 60, 90, 120, 180, 240, chosen or 0}))
+
+
+def parent_time(s, notice, bad):
     start, end = s["hours"] or ("16:00", "19:00")
-    choices = sorted({0, 15, 30, 45, 60, 90, 120, 180, 240, s["daily_limit"]})
-    options = "".join(f'<option value="{m}"{" selected" if m == s["daily_limit"] else ""}>{spoken(m * 60) if m else "No limit"}</option>' for m in choices)
-    rows = "".join(
-        f'<li>{_device_row(d, s["daily_limit"])}<form method="post" action="/parent/device" class="inline"><input type="hidden" name="device" value="{h(d["device"])}">'
-        f'<input name="name" value="{h(s["device_names"].get(d["device"], ""))}" maxlength="30" aria-label="Name" placeholder="Name, e.g. Tablet"><button class="plain">Save</button></form></li>'
-        for d in devices)
-    rows = f'<ul class="list">{rows}</ul>' if rows else '<p class="dim">Devices appear here once a child watches something.</p>'
+    options = _limits(s["daily_limit"])
     return _parent(
         '<h1>Time</h1><form method="post" action="/parent/time" class="stack"><fieldset><legend>Daily limit</legend>'
         f'<label>Watching time a day, for each device<select name="daily_limit">{options}</select></label>'
         '<p class="dim">Only playing time counts. Extra time you give, or they earn, is not counted.</p></fieldset>'
         f'<fieldset><legend>Video hours</legend><label class="check"><input type="checkbox" name="limit"{" checked" if s["hours"] else ""}>Only allow videos between these times</label>'
         f'<div class="inline"><input type="time" name="start" value="{start}" required aria-label="From"><input type="time" name="end" value="{end}" required aria-label="To"></div>'
-        f"</fieldset><button>Save</button></form>{_reminders(s)}<h2>Devices</h2>{rows}"
-        '<p class="dim">A device is known by its network address. Reserve fixed addresses in the router, or a device may start again at zero.</p>', "time", notice, bad)
+        f"</fieldset><button>Save</button></form>{_reminders(s)}", "time", notice, bad)
+
+
+def _what_it_sees(s, device):
+    if device in s["parent_ips"]:
+        return "A parent's device: no rules hold for it"
+    own, rule = s["device_lists"].get(device), device_rule(s, device)
+    if not rule:
+        return "Sees everything"
+    count = None if rule["channels"] is None else len(rule["channels"])
+    text = "All channels" if count is None else f"{count} channel{'' if count == 1 else 's'}" + (" and single videos" if rule["singles"] else "")
+    if rule.get("words"):
+        text += f", {len(rule['words'])} blocked word{'' if len(rule['words']) == 1 else 's'}"
+    if "hours" in rule:
+        text += f", {clock_time(rule['hours'][0])} to {clock_time(rule['hours'][1])}" if rule["hours"] else ", at any time"
+    if "daily_limit" in rule:
+        text += f", {spoken(rule['daily_limit'] * 60)} a day" if rule["daily_limit"] else ", no daily limit"
+    return ("Paused. " if rule.get("paused") else "") + text + ("" if rule["shorts"] else ", no Shorts") + ("" if own else " (as new devices)")
+
+
+def parent_devices(devices, s, viewer, notice, bad):
+    def row(d):
+        url = "/parent/device?" + h(urlencode({"of": d["device"]}))
+        here = '<span class="dim">This is the device you are using now</span>' if d["device"] == viewer else ""
+        return f'<li>{_device_row(d, for_device(s, d["device"])["daily_limit"])}<a href="{url}">Change</a><span class="wide">{_what_it_sees(s, d["device"])}{here}</span></li>'
+
+    rows = "".join(map(row, devices))
+    return _parent(
+        '<h1>Devices</h1><p>Every phone and tablet can have its own rules: channels, Shorts, blocked words, time and hours.</p>'
+        + (f'<ul class="list">{rows}</ul>' if rows else '<p class="dim">Devices appear here once they open My Videos.</p>')
+        + f'<h2>New devices</h2><ul class="list"><li><div><b>Every device you have not set up</b><span class="dim">{_what_it_sees(s, "new").replace(" (as new devices)", "")}</span></div><a href="/parent/device?of=new">Change</a></li></ul>'
+        '<p class="dim">Someone who enters the family code again comes back as a new device. Give new devices strict rules, or pause them until you have set them up, and there is nothing to gain from that.</p>'
+        '<p class="dim">At home a device is known by its network address. Reserve fixed addresses in the router, or a device may turn up as a new one.</p>', "devices", notice, bad)
+
+
+def parent_device(device, known, s, channels, notice, bad):
+    rule = device_rule(s, device) or {"channels": None, "singles": True, "shorts": True}
+    some = rule["channels"] is not None
+
+    def tick(name, on, text, value="on"):
+        return f'<label class="check"><input type="checkbox" name="{name}" value="{h(value)}"{" checked" if on else ""}><span>{text}</span></label>'
+
+    ticks = "".join(tick("channel", some and c["url"] in rule["channels"], h(c["name"] or c["url"].rsplit("/", 1)[-1]) + (f' <span class="dim">{h(c["category"])}</span>' if c["category"] else ""), c["url"])
+                    for c in channels)
+    name = (f'<label>Name<input name="name" value="{h(s["device_names"].get(device, ""))}" maxlength="30" placeholder="Grandfather\'s phone" autocomplete="off"></label>' if known else "")
+    limits = _limits(rule.get("daily_limit"))
+    if "daily_limit" not in rule:
+        limits = limits.replace(" selected", "")
+    house_limit = spoken(s["daily_limit"] * 60) if s["daily_limit"] else "no limit"
+    house_hours = f"{clock_time(s['hours'][0])} to {clock_time(s['hours'][1])}" if s["hours"] else "always"
+    chosen = "house" if "hours" not in rule else "own" if rule["hours"] else "always"
+    hours = "".join(f'<option value="{value}"{" selected" if value == chosen else ""}>{text}</option>'
+                    for value, text in (("house", f"Same as every device ({house_hours})"), ("always", "Always"), ("own", "Between these times")))
+    start, end = rule.get("hours") or s["hours"] or ("16:00", "19:00")
+    extra = ""
+    if known:
+        left = s["device_bonus"].get(device, 0) - time.time()
+        extra = ((f"<p>Extra time: {spoken(left)} left.</p>" if left > 0 else "") + '<div class="inline wrap">'
+                 + "".join(_button("/parent/bonus", f"+{n} min", device=device, minutes=n) for n in (15, 30))
+                 + (_button("/parent/bonus", "End extra time", device=device, minutes=0) if left > 0 else "") + "</div>")
+    forget = _button("/parent/device", "Forget this device", "Remove its name and its own rules?", "plain danger", device=device, do="forget") if known else ""
+    return _parent(
+        f'<p><a href="/parent/devices">All devices</a></p><h1>{h(known["name"]) if known else "New devices"}</h1><div class="gap">{extra}</div>'
+        f'<form method="post" action="/parent/device" class="stack"><input type="hidden" name="device" value="{h(device)}">{name}'
+        f'<label>Channels<select name="which"><option value="all"{"" if some else " selected"}>All channels, also those added later</option>'
+        f'<option value="some"{" selected" if some else ""}>Only the ones I tick</option></select></label>'
+        f'<fieldset class="ticks"><legend>This device sees</legend>{ticks}{tick("singles", rule["singles"], "Videos you added one by one")}</fieldset>'
+        f'<fieldset><legend>Shorts</legend>{tick("shorts", rule["shorts"], "Show Shorts on this device")}'
+        '<p class="dim">Without them there is no Shorts tab, no Shorts on Home and none in the search.</p></fieldset>'
+        f'<fieldset><legend>Time</legend>{tick("paused", rule.get("paused"), "Pause videos here until I untick this")}'
+        f'<label>Watching time a day<select name="daily_limit"><option value="">Same as every device ({house_limit})</option>{limits}</select></label>'
+        f'<label>Video hours<select name="hours">{hours}</select></label>'
+        f'<div class="inline own"><input type="time" name="start" value="{start}" aria-label="From"><input type="time" name="end" value="{end}" aria-label="To"></div></fieldset>'
+        f'<label>Never show videos with these words in the title, one per line<textarea name="words" rows="3">{h(chr(10).join(rule.get("words", ())))}</textarea></label>'
+        '<p class="dim">These come on top of the blocked words for every device, and also hide videos you added or recommended yourself.</p><button>Save</button></form>'
+        + forget, "devices", notice, bad)
 
 
 def _reminders(s):

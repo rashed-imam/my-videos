@@ -136,3 +136,4 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:8px 24px}dt{color:var(--dim)}
 .parent pre{padding:14px;border-radius:8px;background:var(--soft);overflow-x:auto}
 .list li[hidden],.bulk[hidden],section[hidden]{display:none}.list details{flex:none}.list details[open]{flex:1 1 100%}.list details form{margin:8px 0 12px}.list summary{padding:12px 6px;color:inherit;text-decoration:underline}
 .list summary::marker{content:""}.list summary::-webkit-details-marker{display:none}.list details a{padding:12px 6px;text-decoration:underline}.list .reading{color:inherit}.added{flex:none;padding:0 12px}.filter{margin-bottom:4px}.bulk input{flex:1 1 140px;width:auto}
+form:has(option[value=all]:checked) .ticks,form:not(:has(option[value=own]:checked)) .own{display:none}.gap{margin-bottom:20px}.own{margin-top:8px}.gate.redeem{flex-wrap:wrap}.gate.redeem input{flex:1 1 100%}.gate.redeem button{flex:1}.redeem .name{font-size:16px;letter-spacing:0;text-transform:none}

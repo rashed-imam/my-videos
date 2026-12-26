@@ -133,13 +133,20 @@ class Handler(BaseHTTPRequestHandler):
     def family_signature(self, name):
         return hmac.new(self.settings["device_secret"].encode(), name.encode(), hashlib.sha256).hexdigest()
 
-    def enter(self, code):
+    def library(self):
+        """What this device may see. Devices of parents see everything."""
+        return self.store.library() if rules.is_parent(self.settings, self.viewer) else self.store.library_for(self.viewer)
+
+    def enter(self, code, title=""):
         if not self.attempts.start(self.client):
             return self.send(pages.gate("Too many tries. Wait 5 minutes."), 429)
         if not self.settings["family_code"] or not hmac.compare_digest(code.encode(), self.settings["family_code"].encode()):
             return self.send(pages.gate("That code is not right."), 403)
         self.attempts.succeeded(self.client)
         name = f"device-{secrets.token_hex(3)}"
+        self.store.seen(name)
+        if title := " ".join(title.split())[:30]:
+            self.store.save_settings(device_names=dict([*self.settings["device_names"].items(), (name, title)][-200:]))
         self.redirect("/", [("Set-Cookie", f"family={name}.{self.family_signature(name)}; Max-Age=34560000; Path=/; HttpOnly; SameSite=Lax{self.secure()}")])
 
     def secure(self):
@@ -197,12 +204,14 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/parent" or route.startswith("/parent/"):
             return self.parent_get()
 
+        if route == "/" and not rules.is_parent(self.settings, self.viewer):
+            self.store.seen(self.viewer)
         is_open, left = self.access()
         if route == "/status":
             return self.send(json.dumps(self.status(is_open, left)), kind="application/json")
         if not is_open:
-            return self.send("" if route == "/cards" else pages.closed(self.settings, limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons()))
-        library = self.store.library()
+            return self.send("" if route == "/cards" else pages.closed(rules.for_device(self.settings, self.viewer), limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons(), library=self.library()))
+        library = self.library()
         if route == "/":
             return self.send(pages.home(library))
         if route == "/cards":
@@ -226,15 +235,15 @@ class Handler(BaseHTTPRequestHandler):
             return True, None
         if not rules.is_open(self.settings, client=self.viewer):
             return False, None
-        now = datetime.now()
+        now, mine = datetime.now(), rules.for_device(self.settings, self.viewer)
         extra = max(0, int(rules.extra_until(self.settings, self.viewer) - now.timestamp()))
         ends = []
-        if self.settings["hours"]:
-            hour, minute = map(int, self.settings["hours"][1].split(":"))
-            usual = rules.is_open({**self.settings, "bonus_until": 0, "device_bonus": {}}, now)
+        if mine["hours"]:
+            hour, minute = map(int, mine["hours"][1].split(":"))
+            usual = rules.is_open({**mine, "bonus_until": 0, "device_bonus": {}}, now)
             ends.append((hour * 3600 + minute * 60 - now.hour * 3600 - now.minute * 60 - now.second) % 86400 if usual else 0)
-        if self.settings["daily_limit"]:  # extra time comes on top, because it is not counted
-            ends.append(max(0, self.settings["daily_limit"] * 60 - self.store.used_today(self.viewer)) + extra)
+        if mine["daily_limit"]:  # extra time comes on top, because it is not counted
+            ends.append(max(0, mine["daily_limit"] * 60 - self.store.used_today(self.viewer)) + extra)
         left = max(min(ends), extra) if ends else None
         return left is None or left > 0, left
 
@@ -245,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
         if message and message["until"] > time.time():
             reply["message"] = {"id": message["id"], "text": message["text"]}
         if is_open:
-            reply["picks"] = [{"id": v.id, "title": v.title, "at": v.recommended, "note": v.note} for v in pages.picks(self.store.library())[:10]]
+            reply["picks"] = [{"id": v.id, "title": v.title, "at": v.recommended, "note": v.note} for v in pages.picks(self.library())[:10]]
             if left is not None:
                 reply["left"] = left
             reply["say"] = self.reminders(left)
@@ -317,7 +326,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.route == "/parent/add":
             return self.send(pages.parent_add(self.categories(), notice, bad))
         if self.route == "/parent/time":
-            return self.send(pages.parent_time(self.settings, self.devices(), notice, bad))
+            return self.send(pages.parent_time(self.settings, notice, bad))
+        if self.route == "/parent/devices":
+            return self.send(pages.parent_devices(self.devices(), self.settings, self.viewer, notice, bad))
+        if self.route == "/parent/device":
+            device = self.query.get("of", "")
+            known = next((d for d in self.devices() if d["device"] == device), None)
+            if not known and device != "new":
+                return self.back("/parent/devices", "That device is not here any more.", bad=True)
+            return self.send(pages.parent_device(device, known, self.settings, self.channels(), notice, bad))
         if self.route == "/parent/report":
             return self.send(pages.parent_report(self.settings, self.report(), self.devices(), notice, bad))
         if self.route == "/parent/rewards":
@@ -362,7 +379,10 @@ class Handler(BaseHTTPRequestHandler):
         with self.store.read() as db:
             rows = db.execute("SELECT device, SUM(CASE day WHEN ? THEN seconds ELSE 0 END) AS today, MAX(last) AS last FROM watched GROUP BY device ORDER BY 2 DESC, 3 DESC",
                               (day(),)).fetchall()
-        return [{"device": r["device"], "name": names.get(r["device"]) or r["device"], "today": r["today"], "now": r["last"] > time.time() - 60} for r in rows]
+        found = [{"device": r["device"], "name": names.get(r["device"]) or r["device"], "today": r["today"], "now": r["last"] > time.time() - 60} for r in rows]
+        # Those with a name or a list of their own stay, also when they were not used for weeks
+        quiet = {**names, **self.settings["device_lists"]}.keys() - {r["device"] for r in rows} - {"new"}
+        return found + [{"device": d, "name": names.get(d) or d, "today": 0, "now": False} for d in sorted(quiet)]
 
     def report(self):
         now = time.time()
@@ -404,13 +424,13 @@ class Handler(BaseHTTPRequestHandler):
             return form.get(name, [default])[0].strip()
 
         if self.route == "/enter":
-            return self.enter("".join(field("code").upper().split()))
+            return self.enter("".join(field("code").upper().split()), field("name"))
         if not self.known and not self.route.startswith("/parent/"):
             return self.send("Enter the family code first.", 403)
 
         if self.route == "/report":
             vid, code = field("id"), pages.number(field("code"))
-            if vid in self.store.library() and code in CANNOT_PLAY:
+            if vid in self.library() and code in CANNOT_PLAY:
                 self.store.report_problem(vid, code)
                 log.info("Video %s cannot be played here (error %s)", vid, code)
             return self.send("ok", kind="text/plain")
@@ -418,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
             if rules.is_parent(self.settings, self.viewer):
                 pass
             elif field("done"):  # played to the end
-                if self.settings["cleanup"]["views"] and field("id") in self.store.library():
+                if self.settings["cleanup"]["views"] and field("id") in self.library():
                     self.store.add_view(field("id"))
             elif self.store.has_video(field("id")):
                 seconds = self.attempts.watched_since(self.viewer)
@@ -628,8 +648,18 @@ class Handler(BaseHTTPRequestHandler):
         self.back("/parent", "Videos are paused on every device." if paused else "Videos are open again.")
 
     def bonus(self, form, field):
-        """Extra time for every device, also outside video hours and after the daily limit. 0 ends it."""
-        minutes, now = min(pages.number(field("minutes")), 120), int(time.time())
+        """Extra time for one device or all, also outside video hours and after the daily limit. 0 ends it."""
+        minutes, now, device = min(pages.number(field("minutes")), 120), int(time.time()), field("device")
+        if device:
+            here = "/parent/device"
+            known = next((d for d in self.devices() if d["device"] == device), None)
+            if not known:
+                return self.back("/parent/devices", "That device is not here any more.", bad=True)
+            bonus = {k: v for k, v in self.settings["device_bonus"].items() if v > now and k != device}
+            if minutes:
+                bonus[device] = max(now, int(rules.extra_until(self.settings, device))) + minutes * 60
+            self.store.save_settings(device_bonus=bonus)
+            return self.back(here, f"{minutes} more minutes for {known['name']}." if minutes else "Its own extra time has ended.", of=device)
         if not minutes:
             self.store.save_settings(bonus_until=0, device_bonus={})
             return self.back("/parent", "Extra time has ended.")
@@ -638,19 +668,47 @@ class Handler(BaseHTTPRequestHandler):
             self.store.close_request(pages.number(field("request")))
         self.back("/parent", f"{minutes} more minutes for every device.")
 
+    @staticmethod
+    def hours(field):
+        """The two times of a form, or None if they make no sense."""
+        hours = [field("start"), field("end")]
+        return hours if all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) for t in hours) and hours[0] != hours[1] else None
+
     def save_time(self, form, field):
         hours = None
         if "limit" in form:
-            hours = [field("start"), field("end")]
-            if not all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) for t in hours) or hours[0] == hours[1]:
+            hours = self.hours(field)
+            if not hours:
                 return self.back("/parent/time", "Choose two different times.", bad=True)
         self.store.save_settings(hours=hours, daily_limit=min(pages.number(field("daily_limit")), 1440))
         self.back("/parent/time", "Saved.")
 
     def device(self, form, field):
-        names = {**self.settings["device_names"], field("device")[:45]: " ".join(field("name").split())[:30]}
-        self.store.save_settings(device_names={k: v for k, v in list(names.items())[-50:] if v})
-        self.back("/parent/time", "Saved.")
+        device = field("device")
+        known = next((d for d in self.devices() if d["device"] == device), None)
+        if not known and device != "new":
+            return self.back("/parent/devices", "That device is not here any more.", bad=True)
+        names, lists = dict(self.settings["device_names"]), dict(self.settings["device_lists"])
+        if field("do") == "forget":  # it falls back to what new devices see
+            names.pop(device, None), lists.pop(device, None)
+            self.store.save_settings(device_names=names, device_lists=lists)
+            return self.back("/parent/devices", "Its name and its own rules are gone. It now has the rules for new devices.")
+        if known:
+            names[device] = " ".join(field("name").split())[:30]
+        if field("which") in ("all", "some"):
+            urls = {c["url"] for c in self.channels()}
+            some = field("which") == "some"
+            lists[device] = {"channels": [u for u in form.get("channel", []) if u in urls] if some else None,
+                             "singles": not some or "singles" in form, "shorts": "shorts" in form,
+                             "paused": "paused" in form, "words": self.word_list(field("words"))}
+            if field("daily_limit"):  # empty: as in the house
+                lists[device]["daily_limit"] = min(pages.number(field("daily_limit")), 1440)
+            if field("hours") in ("always", "own"):
+                lists[device]["hours"] = hours = self.hours(field) if field("hours") == "own" else None
+                if field("hours") == "own" and not hours:
+                    return self.back("/parent/device", "Choose two different times.", bad=True, of=device)
+        self.store.save_settings(device_names={k: v for k, v in names.items() if v}, device_lists=lists)
+        self.back("/parent/devices", "Saved.")
 
     def save_report(self, form, field):
         on = field("on") == "1"
@@ -659,8 +717,12 @@ class Handler(BaseHTTPRequestHandler):
             self.store.forget_watched()
         self.back("/parent/report", "The watch report is on." if on else "The watch report is off and its history is deleted.")
 
+    @staticmethod
+    def word_list(text):
+        return list(dict.fromkeys(w for line in text.replace(",", "\n").splitlines() if len(rules.plain(w := " ".join(line.split())[:40])) > 1))[:200]
+
     def words(self, form, field):
-        words = list(dict.fromkeys(w for line in field("words").replace(",", "\n").splitlines() if len(rules.plain(w := " ".join(line.split())[:40])) > 1))[:200]
+        words = self.word_list(field("words"))
         if field("do") != "save":
             with self.store.read() as db:
                 rows = db.execute("SELECT id, title FROM videos WHERE state = 'ok' AND problem = 0 AND source != '' AND recommended = 0 AND cleared = 0").fetchall()
