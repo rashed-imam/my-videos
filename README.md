@@ -1,28 +1,66 @@
 # My Videos
 
-A YouTube-style video page and Android app for children. They see only the videos and channels their parents allow, and the network filter can block the real YouTube and most Facebook videos.
+A private video page for children that plays **only what their parents allow**. No recommendations, no comments, no endless feed: just the YouTube videos and channels you picked, on your own computer or server.
 
-## Install (Ubuntu 22.04+ or Debian 12+)
+- **Children** get a simple page or Android app with Home, Shorts, search and "Up next", all from your list.
+- **Parents** get a password-protected page for choosing channels, setting time limits and seeing what is going on.
+- **Runs anywhere:** a spare Ubuntu or Debian computer at home, or a small server. One command installs it.
 
-On the computer itself:
+![System overview: devices talk to the web page, which shares one database with the channel crawler and the optional network filter](docs/architecture.svg)
 
-    sudo ./install.sh            # at home: video page and channel crawler
-    sudo ./install.sh --online   # on a server on the internet: with HTTPS and a family code
-    sudo ./install.sh --filter   # at home: also block YouTube on the network
+## What it does
+
+| | |
+|---|---|
+| **Choose** | Find channels by name, paste links, or load a list from a text file, CSV or GitHub. Sort them into categories. |
+| **Limit** | Minutes a day for each device, video hours, a pause button, extra time. |
+| **Remind** | Messages before time runs out, also in your own recorded voice. |
+| **Reward** | Coupons: a task done earns extra minutes. |
+| **Guide** | Recommend videos with a note, block words in titles, approve new videos first. |
+| **Tidy** | Remove videos after a number of views or when they get old, on a schedule. |
+| **Block** | Optional, at home only: a network filter that blocks YouTube outside this page. |
+
+## Install
+
+You need Ubuntu 22.04+ or Debian 12+ with `sudo`, and Python 3.10+ (both systems have it).
+
+```bash
+git clone https://github.com/rashed-imam/my-videos.git
+cd my-videos
+sudo ./install.sh            # at home: video page and channel crawler
+sudo ./install.sh --online   # on a server on the internet: with HTTPS and a family code
+sudo ./install.sh --filter   # at home: also block YouTube on the network
+```
 
 Or from this folder on your own computer, for any server you can reach with SSH:
 
-    ./send-to-server.sh user@server --online
+```bash
+./send-to-server.sh user@server --online
+```
 
-It prints the addresses, the family code and, if it made one, the parent password.
+It prints the addresses, the family code and, if it made one, the parent password. Running it again updates the program and keeps your data.
 `--data FOLDER` before the option brings a `myvideos.db` and its `clips/` along, if the server has no data yet.
 
+- **Children:** `http://COMPUTER-IP:8000`. For the Android app, open `http://COMPUTER-IP:8000/MyVideos.apk` on the phone.
+- **Parents:** `http://COMPUTER-IP:8000/parent`
 
-If `videos.txt`, `channels.txt` and `crawler_state.json` from version 1 are in this folder, the first install imports them.
-Running it again updates the program and keeps your data. In your router, reserve a fixed IP address for this computer.
+At home, reserve a fixed IP address for this computer in your router.
 
-- Children: `http://COMPUTER-IP:8000`, or open `http://COMPUTER-IP:8000/MyVideos.apk` on the phone to get the app, and enter the IP address in it.
-- Parents: `http://COMPUTER-IP:8000/parent`
+## Choose channels
+
+On the parent page, open **Channels**. Type a channel's name and press **Find**, or paste its link. Press **Look** before you add a channel: anyone can use any name on YouTube.
+Tick several channels to move them to a category or remove them together.
+
+### Add many at once
+
+Press **Add a list**. Choose a `.txt` or `.csv` file, or load a public file from GitHub. The list appears in the box first; nothing is added until you press **Add**.
+
+    https://www.youtube.com/@one
+    @two, Cartoons
+    @three, Science, 50
+
+After the link you can give a category and how many of the newest videos to take. With column names in the first line (`url`, `category`, `limit`) the order does not matter,
+and `subscriptions.csv` from Google Takeout works as it is. Loading a changed list again adds only what is new.
 
 ## Recommend videos
 
@@ -39,6 +77,12 @@ and a message slides in on every open page or app within about 20 seconds. **Rec
 
 The page enforces the daily limit, not the network filter. At home a device is known by its network address, so reserve addresses in the router.
 Recordings are in `/var/lib/myvideos/clips` and are not part of the daily database copy.
+
+## Remove watched and old videos
+
+On the parent page, open **Videos > Clean-up**. Choose after how many full views a video is removed, how old channel videos may get, and whether to clean up every day, week or month.
+**See what it removes** lists the videos before you save. Recommended videos stay. Removed videos are hidden, not erased, so their channel does not add them again: find them under **Videos > Removed**.
+Views are counted for all devices together, only while this is on, and without remembering who watched.
 
 ## Change the address in the Android app
 
@@ -69,7 +113,7 @@ Type the code in yourself: a child who knows it can enter it again to be a new d
 
 ## Commands
 
-    myvideos status          # are the services running?
+myvideos status          # are the services running?
     myvideos logs            # what is happening?
     myvideos set-password    # forgotten parent password
     myvideos family-code     # show the code; add `new` to change it
@@ -78,14 +122,29 @@ Type the code in yourself: a child who knows it can enter it again to be a new d
 
 If devices lose the internet, set their gateway (or the router's DHCP) back to the router. That always restores normal access.
 
-## How it is built
+## Good to know
 
-| Part | Service | File |
-|---|---|---|
-| Children's and parent pages | `myvideos-web` | `web.py`, `pages.py`, `static/` |
-| Reads allowed channels every hour | `myvideos-crawler` | `crawler.py`, `youtube.py` |
-| Blocks YouTube and Facebook video | `myvideos-filter`, `myvideos-firewall` | `addon.py`, `rules.py`, `deploy/firewall.sh` |
-| Weekly yt-dlp update | `myvideos-update.timer` | |
+- **Not a YouTube product.** This project has no connection with YouTube or Google. Videos play in YouTube's own embedded player; nothing is downloaded. Channel lists are read with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp), which YouTube's terms may not allow and which YouTube can block, most often on servers in data centres. Videos already in the list keep playing then. Decide for yourself whether that is acceptable to you.
+- **No tool replaces a parent.** You choose channels, and a channel can publish something you would not. Use blocked words or **Ask me before showing new videos**, and look in now and then.
+- **Privacy:** everything stays in one SQLite file on your computer. The page counts minutes; it remembers which videos were watched only if you turn the report on. YouTube still sees the videos that a device plays.
+- **Limits a child could get around:** someone who knows the family code can enter it again and count as a new device. Keep the code to yourself.
 
-They share one database, `/var/lib/myvideos/myvideos.db`, with a daily copy beside it. Tests: `python3 -m unittest discover tests`.
-The Android app is built with `android/build.sh`, which needs the Android SDK (platform 34) and a JDK. Keep `android/signing.jks` private and safe: app updates need it.
+## How it works
+
+[docs/how-it-works.md](docs/how-it-works.md) has the walkthrough, the parts and their files.
+
+## Development
+
+The web page and the tests need only Python's standard library.
+
+```bash
+MYVIDEOS_DATA=./data python3 -m myvideos set-password
+MYVIDEOS_DATA=./data python3 -m myvideos web        # http://localhost:8000
+MYVIDEOS_DATA=./data python3 -m myvideos crawler    # in a second terminal; needs yt-dlp
+python3 -m unittest discover tests
+```
+
+To build the Android app, see `android/build.sh`. It makes a signing key the first time: keep that file safe and out of git, because updates of the app need the same key.
+
+Found a security problem? Please do not open a public issue; use **Security > Report a vulnerability** on GitHub.

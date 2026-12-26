@@ -1,0 +1,204 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "From a parent's channel to a child's screen",
+  "locale": "en",
+  "output": "walkthrough.html",
+  "column_fit": "spread",
+  "quality_profile": "showcase"
+ },
+ "participants": [
+  {
+   "id": "parent",
+   "type": "external",
+   "label": "Parent",
+   "sublabel": "parent page"
+  },
+  {
+   "id": "child",
+   "type": "frontend",
+   "label": "Child's device",
+   "sublabel": "browser or app"
+  },
+  {
+   "id": "web",
+   "type": "backend",
+   "label": "Web page",
+   "sublabel": "web.py"
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Database",
+   "sublabel": "SQLite"
+  },
+  {
+   "id": "crawler",
+   "type": "backend",
+   "label": "Crawler",
+   "sublabel": "crawler.py"
+  },
+  {
+   "id": "youtube",
+   "type": "external",
+   "label": "YouTube",
+   "sublabel": "lists and player"
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 340,
+   "label": "Add a channel"
+  },
+  {
+   "from": 355,
+   "to": 545,
+   "label": "Watch"
+  },
+  {
+   "from": 560,
+   "to": 600,
+   "label": "Clean up"
+  }
+ ],
+ "messages": [
+  {
+   "id": "add",
+   "from": "parent",
+   "to": "web",
+   "y": 165,
+   "label": "add channel",
+   "variant": "emphasis"
+  },
+  {
+   "id": "save",
+   "from": "web",
+   "to": "db",
+   "y": 195,
+   "label": "save channel"
+  },
+  {
+   "id": "due",
+   "from": "crawler",
+   "to": "db",
+   "y": 227,
+   "label": "which is due?"
+  },
+  {
+   "id": "list",
+   "from": "crawler",
+   "to": "youtube",
+   "y": 259,
+   "label": "read list"
+  },
+  {
+   "id": "titles",
+   "from": "youtube",
+   "to": "crawler",
+   "y": 291,
+   "label": "titles, lengths",
+   "variant": "return"
+  },
+  {
+   "id": "insert",
+   "from": "crawler",
+   "to": "db",
+   "y": 323,
+   "label": "add new videos",
+   "variant": "emphasis"
+  },
+  {
+   "id": "open",
+   "from": "child",
+   "to": "web",
+   "y": 372,
+   "label": "open a video",
+   "variant": "emphasis"
+  },
+  {
+   "id": "check",
+   "from": "web",
+   "to": "db",
+   "y": 404,
+   "label": "allowed? time left?",
+   "variant": "security"
+  },
+  {
+   "id": "page",
+   "from": "web",
+   "to": "child",
+   "y": 436,
+   "label": "page or \"time is over\"",
+   "variant": "return"
+  },
+  {
+   "id": "stream",
+   "from": "child",
+   "to": "youtube",
+   "y": 468,
+   "label": "play in the embedded player"
+  },
+  {
+   "id": "beat",
+   "from": "child",
+   "to": "web",
+   "y": 500,
+   "label": "still watching / finished",
+   "variant": "dashed"
+  },
+  {
+   "id": "count",
+   "from": "web",
+   "to": "db",
+   "y": 532,
+   "label": "count time and views",
+   "variant": "dashed"
+  },
+  {
+   "id": "hide",
+   "from": "crawler",
+   "to": "db",
+   "y": 580,
+   "label": "hide watched or old",
+   "variant": "dashed"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "web",
+   "from": 160,
+   "to": 200,
+   "type": "backend"
+  },
+  {
+   "participant": "crawler",
+   "from": 222,
+   "to": 328,
+   "type": "backend"
+  },
+  {
+   "participant": "web",
+   "from": 367,
+   "to": 441,
+   "type": "backend"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "emerald",
+   "title": "Only what a parent allowed",
+   "items": [
+    "A video that is not on the list has no page, even with its direct link."
+   ]
+  },
+  {
+   "dot": "orange",
+   "title": "Clean-up is optional",
+   "items": [
+    "Hidden videos stay in the database, so their channel does not add them again."
+   ]
+  }
+ ]
+}

@@ -102,6 +102,11 @@ def spoken(seconds):
     return " ".join(x for x in (f"{hours} h" if hours else "", f"{minutes} min" if minutes or not hours else "") if x)
 
 
+def spoken_days(seconds):
+    days = round(seconds / 86400)
+    return f"{days} days" if days > 1 else "about a day" if seconds > 72000 else spoken(seconds)
+
+
 def clock_time(value):
     hour, minute = map(int, value.split(":"))
     return f"{hour % 12 or 12}:{minute:02} {'am' if hour < 12 else 'pm'}"
@@ -330,15 +335,22 @@ def parent_home(data, s, devices, requests, notice, bad):
         f'<h2>Status</h2><dl>{"".join(f"<dt>{a}</dt><dd>{h(str(b))}</dd>" for a, b in facts)}</dl>', "", notice, bad)
 
 
-def parent_add(categories, notice, bad):
+def parent_add(categories, notice, bad, links=""):
     options = "".join(f'<option value="{h(c)}">' for c in categories)
     return _parent(
-        '<h1>Add a video, Short or channel</h1><form method="post" action="/parent/add" class="stack">'
-        '<label>YouTube link<textarea name="links" rows="3" required placeholder="Paste one or more links, one per line"></textarea></label>'
+        '<h1>Add videos, Shorts or channels</h1><form method="post" action="/parent/add" class="stack">'
+        f'<label>YouTube links<textarea name="links" rows="{10 if links else 3}" required placeholder="Paste one or more links, one per line">\n{h(links)}</textarea></label>'
+        '<label class="file">Or choose a list (.txt or .csv)<input type="file" class="list-file" accept=".txt,.csv,text/plain,text/csv"></label>'
         f'<label>Category (optional)<input name="category" maxlength="40" list="categories" placeholder="Cartoons"></label><datalist id="categories">{options}</datalist>'
         '<label>For channels: how many videos to add<select name="max_items"><option value="0">All of them</option><option value="50">Newest 50</option>'
         '<option value="200">Newest 200</option><option value="1000">Newest 1,000</option></select></label>'
-        '<label class="check"><input type="checkbox" name="recommend">Recommend these videos to the children now</label><button>Add</button></form>', "add", notice, bad)
+        '<label class="check"><input type="checkbox" name="recommend">Recommend these videos to the children now</label><button>Add</button></form>'
+        '<h2>Load a list from GitHub</h2><form method="post" action="/parent/add" class="inline"><input type="url" name="github" required aria-label="Link to a file on GitHub" '
+        'placeholder="https://github.com/you/lists/blob/main/channels.csv" autocomplete="off"><button class="plain">Load</button></form>'
+        '<p class="dim">The file must be public. You see the list before anything is added.</p>'
+        '<h2>What a list looks like</h2><pre>https://www.youtube.com/@one\n@two, Cartoons\n@three, Science, 50</pre>'
+        '<p class="dim">One link a line. If you like, add a category and how many of the newest videos to take; otherwise the choices above count. '
+        'The subscriptions.csv from Google Takeout works too. Channels you already have stay as they are.</p>', "add", notice, bad)
 
 
 def parent_time(s, devices, notice, bad):
@@ -448,25 +460,89 @@ def parent_words(words, blocked, found, notice, bad=False):
         f'<p><a href="/parent/videos?show=blocked">{len(blocked):,} videos are blocked now</a>. A title does not tell everything, so still look through new channels.</p>{matches}', "videos", notice, bad)
 
 
+def _choice(name, label, chosen, options):
+    texts = dict(options)
+    texts.setdefault(chosen, str(chosen))
+    return f'<label>{label}<select name="{name}">' + "".join(f'<option value="{n}"{" selected" if n == chosen else ""}>{texts[n]}</option>' for n in sorted(texts)) + "</select></label>"
+
+
+def parent_cleanup(plan, cleaned, due, leaving, notice, bad=False):
+    """`leaving`: what these rules would remove, when a parent asked to see it."""
+    preview = ""
+    if leaving is not None:
+        rows = "".join(f'<li><div><b>{h(v["title"] or v["id"])}</b></div></li>' for v in leaving[:100])
+        preview = f'<h2>These rules would remove {len(leaving):,} video{"" if len(leaving) == 1 else "s"} now</h2>' + (f'<ul class="list">{rows}</ul>' if rows else "")
+    state = "The clean-up is off."
+    if due is not None:
+        state = f"Next clean-up: {'in ' + spoken_days(due - time.time()) if due > time.time() else 'in a moment'}."
+    if cleaned["count"]:
+        state += f" The last one was {ago(cleaned['at']).lower()} and removed {cleaned['count']:,}."
+    now = _button("/parent/cleanup", "Clean up now", "Remove every video that matches the saved rules?", do="now") if due is not None else ""
+    return _parent(
+        '<h1>Clean-up</h1><p>Removes videos from the children\'s page by itself. Recommended videos always stay.</p>'
+        '<form method="post" action="/parent/cleanup" class="stack">'
+        + _choice("views", "Remove a video after it was watched", plan["views"], {0: "Never", 1: "Once", 2: "2 times", 3: "3 times", 4: "4 times", 5: "5 times", 10: "10 times"})
+        + '<p class="dim">Counts a video that played to the end, on all devices together. Counting starts when you turn this on, and does not record who watched.</p>'
+        + _choice("days", "Remove old channel videos", plan["days"], {0: "Never", 30: "Older than 1 month", 90: "Older than 3 months", 180: "Older than 6 months", 365: "Older than 1 year", 730: "Older than 2 years", 1825: "Older than 5 years"})
+        + '<p class="dim">Counted from the day they were published on YouTube. Videos you added one by one are not removed for their age.</p>'
+        + _choice("every", "Clean up", plan["every"], {1: "Every day", 7: "Every week", 30: "Every month"})
+        + '<div class="inline wrap"><button name="do" value="save">Save</button><button name="do" value="try" class="plain">See what it removes</button></div></form>'
+        f'<h2>Schedule</h2><p>{state}</p>{now}'
+        f'<p class="dim">Removed videos do not come back with their channel. To bring one back, open <a href="/parent/videos?show=hidden">Removed</a> and allow it again.</p>{preview}', "videos", notice, bad)
+
+
+LIMITS = {0: "All videos", 50: "Newest 50", 200: "Newest 200", 1000: "Newest 1,000"}
+
+
 def _channel_row(c):
-    name = h(c["name"] or c["url"].rsplit("/", 1)[-1])
-    details = [f"{c['count']:,} videos"]
+    name, url = h(c["name"] or c["url"].rsplit("/", 1)[-1]), h(c["url"])
+    details = [f"{c['count']:,} video{'' if c['count'] == 1 else 's'}"]
     if c["max_items"]:
         details.append(f"newest {c['max_items']:,} of each kind")
     if not c["complete"] and not c["error"]:
-        details.append("reading now")
-    error = f'<span class="error">{h(c["error"])}</span>' if c["error"] else ""
-    remove = _button("/parent/channel", "Remove", "Remove this channel and all its videos?", "plain danger", url=c["url"], do="remove")
-    return (f'<li><div><b>{name}</b><span class="dim">{DOT.join(details)}</span>{error}</div>'
-            f'<form method="post" action="/parent/channel" class="inline"><input type="hidden" name="url" value="{h(c["url"])}">'
-            f'<input name="category" value="{h(c["category"])}" maxlength="40" aria-label="Category" placeholder="Category">'
-            f'<button class="plain" name="do" value="save">Save</button></form>{remove}</li>')
+        details.append('<span class="reading">reading now</span>')
+    error = (f'<span class="error">{h(c["error"])}</span>{_button("/parent/channel", "Try again", one=c["url"], do="again")}') if c["error"] else ""
+    return (f'<li data-name="{h((c["name"] + " " + c["url"] + " " + c["category"]).lower())}"><label><input type="checkbox" name="url" value="{url}" form="chosen">'
+            f'<span><b>{name}</b><span class="dim">{DOT.join(details)}</span></span></label>{error}'
+            f'<details><summary aria-label="Change {name}">Change</summary><form method="post" action="/parent/channel" class="stack"><input type="hidden" name="one" value="{url}">'
+            f'<label>Category<input name="category" value="{h(c["category"])}" maxlength="40" list="categories" placeholder="None" autocomplete="off"></label>'
+            f'{_choice("max_items", "How many videos", c["max_items"], LIMITS)}<div class="inline wrap"><button name="do" value="save">Save</button>'
+            f'<a href="/parent/videos?{h(urlencode({"q": c["name"]}))}">See its videos</a></div></form>'
+            f'{_button("/parent/channel", "Remove channel", "Remove this channel and all its videos?", "plain danger", one=c["url"], do="remove")}</details></li>')
 
 
-def parent_channels(channels, notice, bad):
-    items = "".join(map(_channel_row, channels))
-    listing = f'<ul class="list">{items}</ul>' if items else "<p>No channels yet. Paste a channel link on the Add page.</p>"
-    return _parent(f'<h1>Allowed channels</h1><p class="dim">New videos are added every hour.</p>{listing}', "channels", notice, bad)
+def _found_row(c, known):
+    facts = DOT.join(x for x in (c["handle"], f"{c['followers']:,} subscribers" if c["followers"] else "") if x)
+    add = ('<b class="added">Added</b>' if c["url"] in known else
+           f'<form method="post" action="/parent/add"><input type="hidden" name="from" value="channels"><input type="hidden" name="links" value="{h(c["url"])}">'
+           f'<input type="hidden" name="category" value=""><input type="hidden" name="max_items" value="200"><button aria-label="Add {h(c["name"])}">Add</button></form>')
+    return (f'<li><div><b>{h(c["name"])}</b><span class="dim">{h(facts)}</span><span class="dim">{h(c["about"])}</span></div>'
+            f'<a href="{h(c["url"])}" target="_blank" rel="noopener noreferrer">Look</a>{add}</li>')
+
+
+def parent_channels(channels, words, results, notice, bad):
+    """`results`: what YouTube found for `words`, or None when nobody searched."""
+    found = ""
+    if results is not None:
+        known = {c["url"] for c in channels}
+        rows = "".join(_found_row(c, known) for c in results)
+        found = (f'<h2>Found on YouTube</h2><ul class="list">{rows}</ul><p class="dim">Anyone can use any name on YouTube, so press Look before you add. '
+                 'Add takes the newest 200 videos and Shorts; you can change that below.</p>' if rows else "<p>YouTube found no channel with that name.</p>")
+    groups = {}
+    for c in channels:
+        groups.setdefault(c["category"], []).append(c)
+    items = "".join(f'<section><h2>{h(category or "No category")} <span class="dim">{len(group)}</span></h2><ul class="list">{"".join(map(_channel_row, group))}</ul></section>'
+                    for category, group in groups.items())
+    options = "".join(f'<option value="{h(c)}">' for c in groups if c)
+    search = '<input type="search" class="filter" placeholder="Find in your channels" aria-label="Find in your channels" autocomplete="off">' if len(channels) > 5 else ""
+    bulk = (f'<form method="post" action="/parent/channel" id="chosen" class="bulk" hidden><b class="count" role="status"></b>'
+            '<input name="to" maxlength="40" list="categories" placeholder="Category" aria-label="Category for the selected channels" autocomplete="off">'
+            '<button name="do" value="move">Move</button><button name="do" value="remove" class="plain danger" data-confirm="Remove the selected channels and all their videos?">Remove</button></form>')
+    listing = f'<h2>Your channels</h2>{search}{bulk}<datalist id="categories">{options}</datalist>{items}' if channels else "<p>No channels yet. Search for one above.</p>"
+    return _parent(
+        '<div class="head"><h1>Channels</h1><a href="/parent/add">Add a list</a></div><form method="post" action="/parent/channel" class="inline">'
+        f'<input type="hidden" name="do" value="find"><input name="find" value="{h(words)}" required maxlength="200" aria-label="Channel name or link" placeholder="Channel name, @name or link" autocomplete="off">'
+        f'<button>Find</button></form>{found}{listing}<p class="dim">New videos are added every hour.</p>', "channels", notice, bad)
 
 
 SHOW = {"ok": "Shown", "picked": "Recommended", "blocked": "Blocked", "pending": "Waiting", "problem": "Can't play", "hidden": "Removed"}
@@ -474,7 +550,7 @@ SHOW = {"ok": "Shown", "picked": "Recommended", "blocked": "Blocked", "pending":
 
 def _video_row(v, word=""):
     facts = [v["channel"] or "Added by you", "Short" if v["short"] else "", duration(v["duration"]) if v["duration"] else "", ago(v["published"]),
-             f"Blocked word: {word}" if word else ""]
+             f"Watched {v['views']}\u00d7" if v["views"] else "", f"Blocked word: {word}" if word else ""]
     details = h(DOT.join(filter(None, facts)))
     pick = ""
     if v["state"] == "ok" and not v["problem"] and not word:
@@ -503,7 +579,7 @@ def parent_videos(videos, show, words, page, more, blocked, notice, bad):
                f'<label class="check"><input type="checkbox" class="all">Select all</label>{buttons}</div><ul class="list">{items}</ul></form>{notes}'
                f'<p class="pager">{pager}</p>') if items else (
         "<p>Nothing is recommended yet. Open Videos and press Recommend beside one.</p>" if show == "picked" else "<p>Nothing here.</p>")
-    return _parent(f'<div class="head"><h1>Videos</h1><a href="/parent/words">Blocked words</a><a href="/parent/add">Add</a></div><div class="tabs small">{filters}</div><form action="/parent/videos" class="inline">'
+    return _parent(f'<div class="head"><h1>Videos</h1><a href="/parent/words">Blocked words</a><a href="/parent/cleanup">Clean-up</a><a href="/parent/add">Add</a></div><div class="tabs small">{filters}</div><form action="/parent/videos" class="inline">'
                    f'<input type="hidden" name="show" value="{show}"><input type="search" name="q" value="{h(words)}" placeholder="Search title or channel" aria-label="Search" maxlength="100">'
                    f"<button class=plain>Search</button></form>{listing}", "videos", notice, bad)
 
@@ -523,6 +599,7 @@ def parent_settings(s, client, certificate, notice, bad):
         f'<h2>Phones and tablets</h2><p>Outside your home network, each device enters this family code once: <code>{h(s["family_code"] or "")}</code></p>'
         '<p>To get the Android app, open this page on the phone and <a href="/MyVideos.apk">download My Videos</a>.</p>'
         + _button("/parent/family-code", "Make a new code", "Every device outside your home must enter the new code. Continue?") +
+        '<h2>Clean-up</h2><p><a href="/parent/cleanup">Remove watched or old videos by themselves</a></p>'
         '<h2>Change password</h2><form method="post" action="/parent/password" class="stack"><label>Current password<input type="password" name="old" required autocomplete="current-password"></label>'
         '<label>New password (6 or more characters)<input type="password" name="new" required minlength="6" autocomplete="new-password"></label><button>Change password</button></form>',
         "settings", notice, bad)

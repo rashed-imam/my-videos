@@ -3,12 +3,13 @@ import logging
 import time
 
 from . import youtube
-from .db import Store, next_seq
+from .db import Store, next_cleanup, next_seq
 
 log = logging.getLogger("crawler")
 CHECK_EVERY = 3600
 RECENT = 50  # how many of the newest entries a routine check looks at
 MAX_WAIT = 6 * 3600
+PAUSE = 10  # seconds between two channels, also when a parent adds a long list
 DETAILS_EVERY = 20  # seconds between single lookups; faster ones make YouTube block this address
 
 
@@ -104,6 +105,12 @@ def fill_details(store, details=youtube.details):
     return True
 
 
+def clean_when_due(store):
+    due = next_cleanup(store.settings())
+    if due is not None and due <= time.time():
+        log.info("Clean-up: %d videos removed", store.clean_up())
+
+
 def run():
     store, backed_up, looked_up = Store(), 0.0, 0.0
     log.info("Crawler started")
@@ -111,11 +118,13 @@ def run():
         try:
             store.path.with_name("crawler.alive").touch()
             fill_titles(store)
+            clean_when_due(store)
             with store.read() as db:
                 due = db.execute("SELECT * FROM channels WHERE next_check <= ? ORDER BY next_check LIMIT 1",
                                  (int(time.time()),)).fetchone()
             if due:
                 check_channel(store, due)
+                time.sleep(PAUSE)
                 continue
             if time.time() - looked_up > DETAILS_EVERY:
                 fill_details(store)

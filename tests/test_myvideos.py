@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from urllib.parse import urlencode
 
 from myvideos import crawler, pages, rules, web, youtube
 from myvideos.__main__ import import_files
-from myvideos.db import DEFAULTS, Store
+from myvideos.db import DEFAULTS, Store, next_cleanup
 
 A, B, C = "aqz-KE-bpKQ", "jNQXAC9IVRw", "bbbbbbbbbbb"
 CHANNEL = "https://www.youtube.com/@one"
@@ -26,7 +27,7 @@ def entry(vid, **more):
 
 
 PARENT_PAGES = ("/parent", "/parent/add", "/parent/channels", "/parent/videos", "/parent/videos?show=blocked", "/parent/videos?show=picked",
-                "/parent/time", "/parent/rewards", "/parent/report", "/parent/words", "/parent/settings")
+                "/parent/time", "/parent/rewards", "/parent/report", "/parent/words", "/parent/cleanup", "/parent/settings")
 
 
 class Base(unittest.TestCase):
@@ -55,6 +56,31 @@ class LinkTest(unittest.TestCase):
             "http://[bad": None, "https://youtube.com.evil.com/watch?v=" + A: None,
         }.items():
             self.assertEqual(youtube.parse_link(text), expected, text)
+
+
+    def test_lists(self):
+        def read(text):
+            found, wrong = youtube.read_list(text)
+            return [(x.value.removeprefix("https://www.youtube.com/"), category, limit) for x, category, limit in found], wrong
+        self.assertEqual(read("\ufeff# mine\r\n@one\r\n\r\n@Two, Cartoons\n@three | Science  fun | 50\n@four;;7\nnonsense\n" + A),
+                         ([("@one", "", None), ("@two", "Cartoons", None), ("@three", "Science fun", 50), ("@four", "", 7), (A, "", None)], ["nonsense"]))
+        self.assertEqual(read('Category,Limit,URL\n"Maths, easy",x,@one\nScience,20,youtube.com/@two\nshort'),
+                         ([("@one", "Maths, easy", None), ("@two", "Science", 20)], ["short"]))
+        # Google Takeout, with English names and in another language; the title has 11 letters, like a video id
+        for names in ("Channel Id,Channel Url,Channel Title\n", ""):
+            self.assertEqual(read(names + "UCabc,http://www.youtube.com/channel/UCabc,Programming"), ([("channel/UCabc", "", None)], []))
+        self.assertEqual(read(""), ([], []))
+        self.assertEqual(read('@one,"open quote')[0], [("@one", "open quote", None)])
+
+    def test_github_addresses(self):
+        raw = "https://raw.githubusercontent.com/me/lists/"
+        for link, expected in {
+            "https://github.com/me/lists/blob/main/a/my list.csv": raw + "main/a/my%20list.csv", "github.com/me/lists/raw/main/x.txt?raw=1": raw + "main/x.txt",
+            raw + "main/x.txt?token=AB1": raw + "main/x.txt?token=AB1", "https://gist.github.com/me/123abc": "https://gist.githubusercontent.com/me/123abc/raw",
+            "https://github.com/me/lists": None, "http://127.0.0.1/me/lists/blob/main/x": None, "https://github.com.evil.com/me/lists/blob/main/x": None,
+            "https://github.com@evil.com/me/lists/blob/main/x": None, "https://raw.githubusercontent.com:81/a/b/c": None, "file:///etc/passwd": None, "http://[bad": None,
+        }.items():
+            self.assertEqual(youtube.github_address(link), expected, link)
 
 
 class RulesTest(unittest.TestCase):
@@ -127,8 +153,17 @@ class CrawlerTest(Base):
         self.store.save_channel(CHANNEL, "New")
         self.assertEqual(self.store.library()[B].category, "New")
         self.store.add_video(B)
-        self.store.remove_channel(CHANNEL)
+        self.store.remove_channels([CHANNEL])
         self.assertEqual(list(self.store.library()), [B])
+
+    def test_channel_search(self):
+        answer = [{"title": "One ", "url": "https://www.youtube.com/channel/UCone", "uploader_id": "@One", "channel_follower_count": 5, "description": "a\nb"},
+                  {"title": "Old", "url": "https://www.youtube.com/channel/UCold"}, {"title": "A video", "url": f"https://www.youtube.com/watch?v={A}"}]
+        with mock.patch("myvideos.youtube._yt_dlp", return_value=answer) as run:
+            found = youtube.find_channels("a & b")
+        self.assertIn("search_query=a%20%26%20b&", run.call_args.args[-1])
+        self.assertEqual([(c["name"], c["url"], c["followers"], c["about"]) for c in found],
+                         [("One", CHANNEL, 5, "a b"), ("Old", "https://www.youtube.com/channel/UCold", 0, "")])
 
     def test_review(self):
         self.store.save_channel(CHANNEL)
@@ -161,7 +196,7 @@ class CrawlerTest(Base):
         self.store.save_channel(CHANNEL)
 
         def list_tab(*_):
-            self.store.remove_channel(CHANNEL)
+            self.store.remove_channels([CHANNEL])
             return [entry(A)]
         self.assertEqual(crawler.check_channel(self.store, self.channel(), list_tab), 0)
         self.assertEqual(self.store.library(), {})
@@ -186,6 +221,86 @@ class CrawlerTest(Base):
             self.store.save_channel(url)
             self.crawl([entry(f"{n}{m}aaaaaaaaa") for m in (2, 1)], url=url)
         self.assertEqual([i[:2] for i in self.store.library()], ["22", "12", "21", "11"])
+
+
+class CleanUpTest(Base):
+    """Channel videos A (old) and B (new), and C added by a parent."""
+    crawl = CrawlerTest.crawl
+
+    def setUp(self):
+        super().setUp()
+        self.now = int(time.time())
+        self.store.save_channel(CHANNEL)
+        self.again()
+        self.store.add_video(C, title="Mine")
+        with self.store.write() as db:
+            db.execute("UPDATE videos SET published = ? WHERE id = ?", (self.now - 900 * 86400, C))
+
+    def again(self):
+        with self.store.write() as db:
+            db.execute("UPDATE channels SET next_check = 0")
+        return self.crawl([entry(B, timestamp=self.now - 86400), entry(A, timestamp=self.now - 400 * 86400)])
+
+    def plan(self, views=0, days=0, every=1):
+        self.store.save_cleanup({"views": views, "days": days, "every": every})
+
+    def test_off(self):
+        self.assertEqual(self.store.clean_up(), 0)
+        self.assertIsNone(next_cleanup(self.store.settings()))
+
+    def test_views(self):
+        self.plan(views=2)
+        revision = self.store.revision()
+        for vid in (A, A, B, C, C):
+            self.store.add_view(vid)
+        self.assertEqual(self.store.revision(), revision)
+        self.store.recommend([C])
+        self.assertEqual([r["id"] for r in self.store.leaving({"views": 2, "days": 0})], [A])
+        self.assertEqual(self.store.clean_up(), 1)
+        self.assertEqual(set(self.store.library()), {B, C})
+        self.assertEqual(self.again(), 0)  # the channel does not bring it back
+        self.assertNotIn(A, self.store.library())
+        self.store.set_state([A], "ok")
+        self.assertEqual(self.store.clean_up(), 0)  # allowed again: counts from zero
+        self.assertIn(A, self.store.library())
+        self.store.add_view(B)
+        self.plan(days=30)  # no longer counting views, so the counts go
+        self.plan(views=2)
+        self.assertEqual(self.store.leaving({"views": 1, "days": 0}), [])
+
+    def test_age(self):
+        self.plan(days=365)
+        self.assertEqual(self.store.clean_up(), 1)
+        self.assertEqual(set(self.store.library()), {B, C})  # a parent's own choice stays
+        self.store.set_state([A], "ok")
+        self.assertEqual(self.store.clean_up(), 0)
+
+    def test_schedule(self):
+        self.plan(days=365, every=7)
+        crawler.clean_when_due(self.store)
+        self.assertIn(A, self.store.library())  # a week from now, so there is time to change it
+        self.plan(days=365, every=1)
+        with mock.patch("myvideos.db.time.time", lambda: self.now + 86500.0):  # the same clock for both files
+            crawler.clean_when_due(self.store)
+            self.assertNotIn(A, self.store.library())
+            cleaned = self.store.settings()["cleaned"]
+            self.assertEqual(cleaned["count"], 1)
+            crawler.clean_when_due(self.store)
+            self.assertEqual(self.store.settings()["cleaned"], cleaned)  # not again until tomorrow
+
+    def test_title_checks_are_reused(self):
+        self.store.save_settings(blocked_words=["zebra"])
+        self.store.library()
+        with mock.patch("myvideos.rules.blocked_word", wraps=rules.blocked_word) as check:
+            self.store.save_settings(paused=False)
+            self.store.library()
+            check.assert_not_called()
+            with self.store.write() as db:
+                db.execute("UPDATE videos SET title = 'Zebra' WHERE id = ?", (A,))
+            self.assertEqual(self.store.blocked(), {A: "zebra"})
+            self.assertEqual(check.call_count, 1)
+            self.store.save_settings(blocked_words=["other"])
+            self.assertEqual(self.store.blocked(), {})
 
 
 class DetailsTest(Base):
@@ -346,6 +461,61 @@ class WebTest(Base):
         self.ask("POST", "/parent/password", {"old": "secret1", "new": "secret2"})
         self.assertIn('name="password"', self.ask("GET", "/parent").text)  # signed out everywhere
 
+    def test_add_a_list(self):
+        self.sign_in()
+        self.store.save_channel(CHANNEL, "Mine", 50)
+        self.store.set_state([A], "hidden")
+        reply = self.ask("POST", "/parent/add", {"links": f"@one\n@two, Fun, 20\n@two\n@three\n{A}", "category": "Other", "max_items": 200})
+        self.assertIn("Added+2+channels", reply.headers["Location"])
+        self.assertIn("3+were+already+there", reply.headers["Location"])
+        saved = [(c["category"], c["max_items"]) for c in map(self.channel, (CHANNEL, "https://www.youtube.com/@two", "https://www.youtube.com/@three"))]
+        self.assertEqual(saved, [("Mine", 50), ("Fun", 20), ("Other", 200)])
+        self.assertNotIn(A, self.store.library())
+        self.ask("POST", "/parent/add", {"links": "@one", "category": "New", "max_items": 0})  # alone, it changes the channel
+        self.assertEqual((self.channel()["category"], self.channel()["max_items"]), ("New", 0))
+
+    def test_channel_page(self):
+        self.sign_in()
+        two, three = "https://www.youtube.com/@two", "https://www.youtube.com/@three"
+        found = [{"name": "<i>Two", "url": two, "handle": "@Two", "followers": 1200, "about": "Fun"}]
+        with mock.patch("myvideos.web.find_channels", return_value=found) as search:
+            page = self.ask("POST", "/parent/channel", {"do": "find", "find": "Programming"}).text  # 11 letters, but no video id
+            search.assert_called_once_with("Programming")
+            self.assertIn("&lt;i&gt;Two", page)
+            self.assertIn("1,200 subscribers", page)
+            for link in ("@one", "youtube.com/@three"):
+                self.assertIn("/parent/channels?done=Added", self.ask("POST", "/parent/channel", {"do": "find", "find": link}).headers["Location"])
+            self.ask("POST", "/parent/add", {"from": "channels", "links": two, "category": "", "max_items": 200})
+            self.assertIn("Added</b>", self.ask("POST", "/parent/channel", {"do": "find", "find": "two"}).text)
+            search.side_effect = youtube.YouTubeError("blocked")
+            self.assertIn("bad=", self.ask("POST", "/parent/channel", {"do": "find", "find": "two"}).headers["Location"])
+        with self.store.write() as db:
+            db.execute("UPDATE channels SET next_check = 5")
+        self.ask("POST", "/parent/channel", {"url": [CHANNEL, two], "do": "move", "to": "Fun"})
+        self.ask("POST", "/parent/channel", {"one": three, "do": "save", "category": "New", "max_items": 0})
+        self.assertEqual([(c["category"], c["max_items"], c["next_check"]) for c in map(self.channel, (CHANNEL, two, three))],
+                         [("Fun", 0, 5), ("Fun", 200, 5), ("New", 0, 5)])  # YouTube is not asked again
+        self.ask("POST", "/parent/channel", {"one": two, "do": "again"})
+        self.assertEqual((self.channel(two)["category"], self.channel(two)["next_check"]), ("Fun", 0))
+        self.ask("POST", "/parent/channel", {"one": three, "do": "save", "category": "New", "max_items": 50})
+        self.assertEqual((self.channel(three)["max_items"], self.channel(three)["next_check"]), (50, 0))
+        self.assertIn("bad=", self.ask("POST", "/parent/channel", {"do": "remove", "url": "https://nothing"}).headers["Location"])
+        self.ask("POST", "/parent/channel", {"url": [CHANNEL, two], "do": "remove"})
+        self.assertEqual([c for c in map(self.channel, (CHANNEL, two, three)) if c], [self.channel(three)])
+        self.assertIn("Fun" if self.channel(two) else "New", self.ask("GET", "/parent/channels").text)
+
+    def test_github_list(self):
+        github = {"github": "https://github.com/me/lists/blob/main/x.csv"}
+        with mock.patch("myvideos.web.read_github", return_value="@five, </textarea><b>") as read:
+            self.ask("POST", "/parent/add", github)
+            read.assert_not_called()  # parents only
+            self.sign_in()
+            page = self.ask("POST", "/parent/add", github).text
+        self.assertIn("1 link found", page)
+        self.assertIn("@five, &lt;/textarea&gt;&lt;b&gt;", page)
+        self.assertIsNone(self.channel("https://www.youtube.com/@five"))
+        self.assertIn("not a link to a file on GitHub", self.ask("POST", "/parent/add", {"github": "http://127.0.0.1:8000/a/b/blob/c"}).text)
+
     def test_recommend(self):
         self.store.add_video(C, short=True, title="Second")
         self.assertEqual(json.loads(self.ask("GET", "/status").text), {"open": True, "picks": [], "say": []})
@@ -412,6 +582,29 @@ class WebTest(Base):
         self.assertFalse(rules.is_open(self.store.settings()))  # a pause ends extra time
         with self.store.read() as db:
             self.assertEqual([r["video"] for r in db.execute("SELECT DISTINCT video FROM watched")], [""])  # the report is off
+
+    def test_cleanup(self):
+        self.ask("POST", "/watched", {"id": A, "done": 1})  # off: nothing is counted
+        self.assertEqual(self.ask("POST", "/parent/cleanup", {"do": "save", "views": 2}).headers["Location"], "/parent")  # not signed in
+        self.assertEqual(self.store.settings()["cleanup"]["views"], 0)
+        self.sign_in()
+        self.ask("POST", "/parent/cleanup", {"do": "save", "views": 2, "days": 365, "every": 7})
+        self.assertEqual(self.store.settings()["cleanup"], {"views": 2, "days": 365, "every": 7})
+        self.ask("POST", "/watched", {"id": A, "done": 1})
+        self.assertIn("Watched 1\u00d7", self.ask("GET", "/parent/videos").text)
+        self.assertIn("would remove 0 videos", self.ask("POST", "/parent/cleanup", {"do": "try", "views": 2}).text)
+        page = self.ask("POST", "/parent/cleanup", {"do": "try", "views": 1}).text
+        self.assertIn("would remove 1 video now", page)
+        self.assertIn("&lt;b&gt;Bunny", page)
+        self.assertEqual(self.store.settings()["cleanup"]["views"], 2)  # trying saves nothing
+        self.ask("POST", "/watched", {"id": A, "done": 1})
+        self.assertIn("1+video+removed", self.ask("POST", "/parent/cleanup", {"do": "now"}).headers["Location"])
+        self.assertEqual(self.ask("GET", f"/watch/{A}").status, 404)
+        self.assertIn("removed 1.", self.ask("GET", "/parent/cleanup").text)
+        with mock.patch("myvideos.web.time.monotonic", lambda clock=[1000.0]: clock.__setitem__(0, clock[0] + 20) or clock[0]):
+            for _ in range(2):  # still open on a device: the daily limit goes on counting
+                self.ask("POST", "/watched", {"id": A})
+        self.assertGreater(self.store.used_today("127.0.0.1"), 0)
 
     def test_report(self):
         self.sign_in()

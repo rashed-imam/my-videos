@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS videos (
     next_details INTEGER NOT NULL DEFAULT 0,   -- when to look up a missing date or length
     recommended INTEGER NOT NULL DEFAULT 0,    -- when a parent recommended it; 0 = not recommended
     note TEXT NOT NULL DEFAULT '',             -- the parent's words beside a recommendation
-    cleared INTEGER NOT NULL DEFAULT 0         -- 1: shown although its title has a blocked word
+    cleared INTEGER NOT NULL DEFAULT 0,        -- 1: shown although its title has a blocked word
+    views INTEGER NOT NULL DEFAULT 0,          -- times watched to the end, counted only while the clean-up needs it
+    kept INTEGER NOT NULL DEFAULT 0            -- 1: a parent brought it back, so its age no longer removes it
 );
 CREATE TABLE IF NOT EXISTS watched (
     day TEXT NOT NULL,
@@ -66,8 +68,11 @@ CREATE INDEX IF NOT EXISTS videos_seq ON videos (seq);
 """
 
 NUMBER, TEXT = "INTEGER NOT NULL DEFAULT 0", "TEXT NOT NULL DEFAULT ''"
-ADDED_LATER = {"published": NUMBER, "next_details": NUMBER, "recommended": NUMBER, "note": TEXT, "cleared": NUMBER}
+ADDED_LATER = {"published": NUMBER, "next_details": NUMBER, "recommended": NUMBER, "note": TEXT, "cleared": NUMBER, "views": NUMBER, "kept": NUMBER}
 KEEP_DAYS = 30  # of the watch report
+# What the clean-up removes. Recommended videos stay; age counts only for channel videos, not for a parent's own choices
+LEAVING = """state = 'ok' AND problem = 0 AND recommended = 0 AND (:views > 0 AND views >= :views
+             OR :days > 0 AND source != '' AND kept = 0 AND published > 0 AND published < :now - :days * 86400)"""
 
 DEFAULTS = {
     "hours": None,          # ["16:00", "19:00"], or None for always
@@ -84,6 +89,8 @@ DEFAULTS = {
     "report": False,        # remember which videos were watched
     "device_names": {},     # {address: name}
     "blocked_words": [],    # titles with these are not shown
+    "cleanup": {"views": 0, "days": 0, "every": 1},  # remove after so many views or days (0 = off), and days between runs
+    "cleaned": {"at": 0, "count": 0},  # the last clean-up
     "message": None,        # {"id", "text", "until"}, shown on every open page
     "family_code": None,    # devices outside the home network type it once
     "device_secret": None,  # signs the names of those devices; a new code replaces it, which signs them out
@@ -111,6 +118,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._library = (None, {}, {})
+        self._checked = (None, {})  # blocked words, {title: the word in it}
         with self.read() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
@@ -199,8 +207,12 @@ class Store:
                         ORDER BY ROW_NUMBER() OVER (PARTITION BY v.source, v.short ORDER BY v.seq DESC), v.seq DESC""").fetchall()
                     # A parent's own choices are always shown: single videos they added, recommended or cleared
                     words = self.settings()["blocked_words"]
+                    # Comparing words is slow and titles rarely change, so only new titles are checked
+                    known = self._checked[1] if words == self._checked[0] else {}
+                    titles = {r["title"] for r in rows if r["source"]} if words else ()
+                    self._checked = (words, {t: known[t] if t in known else rules.blocked_word(t, words) for t in titles})
                     blocked = {r["id"]: word for r in rows if words and r["source"] and not r["recommended"] and not r["cleared"]
-                               and (word := rules.blocked_word(r["title"], words))}
+                               and (word := self._checked[1][r["title"]])}
                     self._library = (revision, {
                         r["id"]: Video(r["id"], r["title"] or "Video", r["category"], r["channel"], bool(r["short"]), r["duration"],
                                        r["published"], r["recommended"], r["note"])
@@ -217,15 +229,23 @@ class Store:
         with self.write() as db:
             db.execute("""
                 INSERT INTO videos (id, title, category, channel, short, seq, recommended) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (id) DO UPDATE SET state = 'ok', source = '', problem = 0, category = excluded.category,
+                ON CONFLICT (id) DO UPDATE SET state = 'ok', source = '', problem = 0, views = 0, category = excluded.category,
                     title = CASE excluded.title WHEN '' THEN title ELSE excluded.title END,
                     recommended = MAX(recommended, excluded.recommended)""",
                        (vid, title, category, channel, short, next_seq(db), int(time.time()) if recommend else 0))
 
+    def known(self):
+        """Every channel address and video id, removed videos too."""
+        with self.read() as db:
+            return {r[0] for r in db.execute("SELECT url FROM channels UNION ALL SELECT id FROM videos")}
+
     def set_state(self, ids, state):
         """Hidden videos are remembered, so the crawler never adds them again."""
         with self.write() as db:
-            db.executemany("UPDATE videos SET state = ?, problem = 0 WHERE id = ?", [(state, i) for i in ids])
+            # One that is allowed again starts anew, or the next clean-up would remove it at once
+            db.executemany("""UPDATE videos SET state = :state, problem = 0, views = CASE :state WHEN 'ok' THEN 0 ELSE views END,
+                              kept = CASE WHEN :state = 'ok' AND state = 'hidden' THEN 1 ELSE kept END WHERE id = :id""",
+                           [{"state": state, "id": i} for i in ids])
 
     def recommend(self, ids, on=True):
         with self.write() as db:
@@ -243,6 +263,31 @@ class Store:
         with self.write() as db:
             db.execute("UPDATE videos SET problem = ? WHERE id = ? AND state = 'ok'", (code, vid))
 
+    # Clean-up: hides videos, because the crawler would add a deleted one again ---
+
+    def leaving(self, plan):
+        """Videos that a clean-up with these rules would remove now."""
+        with self.read() as db:
+            return db.execute(f"SELECT id, title FROM videos WHERE {LEAVING} ORDER BY seq DESC", {**plan, "now": int(time.time())}).fetchall()
+
+    def save_cleanup(self, plan):
+        with self.write() as db:
+            saved = db.execute("SELECT value FROM settings WHERE key = 'cleanup'").fetchone()
+            before = json.loads(saved[0]) if saved else DEFAULTS["cleanup"]
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('cleanup', ?)", (json.dumps(plan),))
+            if not (before["views"] or before["days"]):  # just turned on: the first run is a full day or week away
+                db.execute("INSERT OR REPLACE INTO settings VALUES ('cleaned', ?)", (json.dumps({"at": int(time.time()), "count": 0}),))
+            if not plan["views"]:
+                db.execute("UPDATE videos SET views = 0 WHERE views > 0")
+
+    def clean_up(self):
+        """Returns how many videos were removed."""
+        plan, now = self.settings()["cleanup"], int(time.time())
+        with self.write() as db:
+            count = db.execute(f"UPDATE videos SET state = 'hidden' WHERE {LEAVING}", {**plan, "now": now}).rowcount
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('cleaned', ?)", (json.dumps({"at": now, "count": count}),))
+        return count
+
     # Watching and requests: written without raising the revision, as the library stays the same ---
 
     def add_time(self, device, vid, seconds):
@@ -251,6 +296,15 @@ class Store:
             db.execute("""INSERT INTO watched VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, device, video)
                           DO UPDATE SET seconds = seconds + excluded.seconds, last = excluded.last""", (day(now), device, vid, seconds, int(now)))
             db.execute("DELETE FROM watched WHERE day < ?", (day(now - KEEP_DAYS * 86400),))
+
+    def add_view(self, vid):
+        with self.read() as db:
+            db.execute("UPDATE videos SET views = views + 1 WHERE id = ?", (vid,))
+
+    def has_video(self, vid):
+        """Also true for one that was removed while a child has it open."""
+        with self.read() as db:
+            return db.execute("SELECT 1 FROM videos WHERE id = ?", (vid,)).fetchone() is not None
 
     def used_today(self, device):
         with self.read() as db:
@@ -322,10 +376,14 @@ class Store:
                     complete = CASE WHEN max_items = excluded.max_items THEN complete ELSE 0 END,
                     max_items = excluded.max_items""", (url, category, max_items))
 
-    def remove_channel(self, url):
+    def set_category(self, urls, category):
         with self.write() as db:
-            db.execute("DELETE FROM channels WHERE url = ?", (url,))
-            db.execute("DELETE FROM videos WHERE source = ?", (url,))
+            db.executemany("UPDATE channels SET category = ? WHERE url = ?", [(category, url) for url in urls])
+
+    def remove_channels(self, urls):
+        with self.write() as db:
+            db.executemany("DELETE FROM channels WHERE url = ?", [(url,) for url in urls])
+            db.executemany("DELETE FROM videos WHERE source = ?", [(url,) for url in urls])
 
     def backup(self):
         """Keep one safe copy; replaced in a single step."""
@@ -334,6 +392,12 @@ class Store:
         with self.read() as db:
             db.execute("VACUUM INTO ?", (str(temp),))
         os.replace(temp, target)
+
+
+def next_cleanup(settings):
+    """When the next clean-up is due, or None when it is off."""
+    plan = settings["cleanup"]
+    return settings["cleaned"]["at"] + plan["every"] * 86400 if plan["views"] or plan["days"] else None
 
 
 def day(when=None):

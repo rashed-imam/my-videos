@@ -1,0 +1,23 @@
+{"schema_version":1,"diagram_type":"architecture",
+"meta":{"title":"My Videos: how the parts fit together","locale":"en","output":"architecture.html","quality_profile":"showcase"},
+"layout":{"mode":"auto"},
+"components":[
+{"id":"child","type":"frontend","label":"Child's device","sublabel":"Browser or Android app"},
+{"id":"parent","type":"frontend","label":"Parent's browser","sublabel":"Password-protected page"},
+{"id":"web","type":"backend","label":"Web page","sublabel":"web.py, port 8000"},
+{"id":"db","type":"database","label":"SQLite database","sublabel":"Videos, channels, rules"},
+{"id":"crawler","type":"backend","label":"Channel crawler","sublabel":"crawler.py, every hour"},
+{"id":"filter","type":"security","label":"Network filter","sublabel":"Optional, home only"},
+{"id":"youtube","type":"external","label":"YouTube","sublabel":"Channel lists and player"}],
+"connections":[
+{"id":"watch","from":"child","to":"web","label":"Open allowed videos","variant":"emphasis"},
+{"id":"manage","from":"parent","to":"web","label":"Choose and set limits","variant":"security"},
+{"id":"store","from":"web","to":"db","label":"Read and save","variant":"emphasis"},
+{"id":"new","from":"crawler","to":"db","label":"Add new, hide old"},
+{"id":"read","from":"crawler","to":"youtube","label":"Read channels (yt-dlp)"},
+{"id":"play","from":"child","to":"filter","label":"Play a video","variant":"emphasis"},
+{"id":"pass","from":"filter","to":"youtube","label":"Allowed player only","variant":"security"},
+{"id":"rules","from":"filter","to":"db","label":"Read the same rules"}],
+"cards":[
+{"dot":"cyan","title":"Without the filter","items":["The device plays videos straight from YouTube's embedded player.","The page enforces the daily limit and video hours."]},
+{"dot":"emerald","title":"One source of truth","items":["Every part reads the same database, so a parent's change applies everywhere."]}]}

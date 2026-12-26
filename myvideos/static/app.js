@@ -242,9 +242,9 @@ function startYou() {
 }
 
 // Player: YouTube reports state, position and length; we send commands ------
-function startPlayer({ onState, onError }) {
+function startPlayer({ onState, onError, loops }) {
   const frame = $("iframe"), origin = new URL(frame.src).origin;
-  let id = frame.dataset.id, playing = id, item = record(id), ready = false, state = null, saved = 0, wanted = null;
+  let id = frame.dataset.id, playing = id, item = record(id), ready = false, state = null, saved = 0, wanted = null, seen = false;
   const send = (message) => frame.contentWindow.postMessage(JSON.stringify({ id: 1, channel: "widget", ...message }), origin);
   const command = (func, ...args) => send({ event: "command", func, args });
   const hello = setInterval(() => (ready ? clearInterval(hello) : send({ event: "listening" })), 300);
@@ -269,19 +269,24 @@ function startPlayer({ onState, onError }) {
       if (state === 1) { item.at = Date.now(); beat(); }
       onState(state);
       store();
+      if (state === 0) finished();
     }
     if (state === 1 && typeof info.currentTime === "number") {
       item.t = info.currentTime;
+      if (item.d && item.t >= item.d * 0.95) finished();
+      else if (!loops && item.t < item.d / 2) seen = false; // watched again from the start
       if (Date.now() - saved > 3000) { saved = Date.now(); store(); }
     }
   });
   addEventListener("pagehide", store);
+  // One view, for the parents' clean-up; a Short that repeats by itself counts once
+  const finished = () => { if (!seen) { seen = true; fetch("/watched", { method: "POST", keepalive: true, body: new URLSearchParams({ id, done: 1 }) }).catch(() => {}); } };
   // Tells the server that a video is playing: for the daily limit and, if parents want it, the report
   const beat = () => { if (state === 1) fetch("/watched", { method: "POST", body: new URLSearchParams({ id }) }).then(checkTime, () => {}); };
   setInterval(beat, 20000);
   stopVideo = () => command("pauseVideo");
   // Another video in the same player: no new page, so it starts at once
-  const load = (next) => { id = next; item = record(id); state = null; if (ready) command("loadVideoById", id); else wanted = id; };
+  const load = (next) => { id = next; item = record(id); state = null; seen = false; if (ready) command("loadVideoById", id); else wanted = id; };
   return { item, command, load };
 }
 
@@ -372,6 +377,7 @@ function startShorts() {
   // Autoplay can be refused: then show the play sign instead of waiting for ever
   const expectPlay = () => { clearTimeout(late); late = setTimeout(() => { if (!is("playing")) stage.classList.add("paused"); }, 4000); };
   const { command, load } = startPlayer({
+    loops: true,
     onState(state) {
       if (state === 1) { clearTimeout(late); stage.classList.add("playing"); stage.classList.remove("paused", "manual"); }
       if (state === 2 && is("playing")) stage.classList.add("paused");

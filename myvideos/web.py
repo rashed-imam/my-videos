@@ -17,8 +17,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import pages, rules
-from .db import DEFAULTS, Store, day
-from .youtube import VIDEO_ID, parse_link
+from .db import DEFAULTS, Store, day, next_cleanup
+from .youtube import VIDEO_ID, YouTubeError, find_channels, read_github, read_list
 
 log = logging.getLogger("web")
 PORT = 8000
@@ -324,11 +324,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.parent_rewards(self.store.coupons(), self.store.coupons(used=True), self.settings["device_names"], notice, bad))
         if self.route == "/parent/words":
             return self.send(pages.parent_words(self.settings["blocked_words"], self.store.blocked(), {}, notice, bad))
+        if self.route == "/parent/cleanup":
+            return self.send(pages.parent_cleanup(self.settings["cleanup"], self.settings["cleaned"], next_cleanup(self.settings), None, notice, bad))
         if self.route == "/parent/channels":
-            with self.store.read() as db:
-                channels = db.execute("""SELECT c.*, (SELECT COUNT(*) FROM videos v WHERE v.source = c.url AND v.state = 'ok') AS count
-                                         FROM channels c ORDER BY c.name COLLATE NOCASE""").fetchall()
-            return self.send(pages.parent_channels(channels, notice, bad))
+            return self.send(pages.parent_channels(self.channels(), self.query.get("find", ""), None, notice, bad))
         if self.route == "/parent/videos":
             return self.parent_videos(notice, bad)
         if self.route == "/parent/settings":
@@ -348,7 +347,14 @@ class Handler(BaseHTTPRequestHandler):
                 "open": rules.is_open(self.settings)}
 
     def categories(self):
-        return sorted({v.category for v in self.store.library().values() if v.category})
+        with self.store.read() as db:
+            chosen = {r[0] for r in db.execute("SELECT DISTINCT category FROM channels")}
+        return sorted({v.category for v in self.store.library().values()} | chosen - {""} - {None}, key=str.lower)
+
+    def channels(self):
+        with self.store.read() as db:
+            return db.execute("""SELECT c.*, (SELECT COUNT(*) FROM videos v WHERE v.source = c.url AND v.state = 'ok') AS count
+                                 FROM channels c ORDER BY c.category = '', c.category COLLATE NOCASE, c.name COLLATE NOCASE""").fetchall()
 
     def devices(self):
         """Every device seen in the last weeks: today's seconds, and whether it is watching now."""
@@ -409,7 +415,12 @@ class Handler(BaseHTTPRequestHandler):
                 log.info("Video %s cannot be played here (error %s)", vid, code)
             return self.send("ok", kind="text/plain")
         if self.route == "/watched":
-            if field("id") in self.store.library() and not rules.is_parent(self.settings, self.viewer):
+            if rules.is_parent(self.settings, self.viewer):
+                pass
+            elif field("done"):  # played to the end
+                if self.settings["cleanup"]["views"] and field("id") in self.store.library():
+                    self.store.add_view(field("id"))
+            elif self.store.has_video(field("id")):
                 seconds = self.attempts.watched_since(self.viewer)
                 if rules.extra_until(self.settings, self.viewer) < time.time():  # extra time does not use up the daily limit
                     self.store.add_time(self.viewer, field("id") if self.settings["report"] else "", seconds)
@@ -429,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
         actions = {"/parent/add": self.add, "/parent/channel": self.channel, "/parent/videos": self.videos, "/parent/pause": self.pause,
                    "/parent/settings": self.save_settings, "/parent/password": self.password, "/parent/logout": self.logout,
                    "/parent/bonus": self.bonus, "/parent/time": self.save_time, "/parent/device": self.device, "/parent/report": self.save_report,
-                   "/parent/words": self.words, "/parent/message": self.message, "/parent/request": self.request_done, "/parent/note": self.note,
+                   "/parent/words": self.words, "/parent/cleanup": self.cleanup, "/parent/message": self.message, "/parent/request": self.request_done, "/parent/note": self.note,
                    "/parent/coupon": self.coupon, "/parent/reminders": self.save_reminders, "/parent/family-code": self.family_code}
         if self.route not in actions:
             return self.not_found()
@@ -512,40 +523,82 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/", [("Set-Cookie", "parent=; Max-Age=0; Path=/parent; HttpOnly; SameSite=Strict")])
 
     def add(self, form, field):
+        here = "/parent/channels" if field("from") == "channels" else "/parent"
+        if field("github"):
+            try:
+                text = read_github(field("github"))
+            except YouTubeError as e:
+                return self.send(pages.parent_add(self.categories(), str(e), True))
+            count = len(read_list(text)[0])
+            return self.send(pages.parent_add(self.categories(), f"{count} link{'' if count == 1 else 's'} found. Nothing is added yet: look through the list, then press Add."
+                                              if count else "There are no YouTube links in that file.", not count, text if count else ""))
         category, limit = " ".join(field("category").split())[:40], pages.number(field("max_items"))
-        videos = channels = 0
-        wrong = []
-        for line in field("links").splitlines():
-            if not line.strip():
+        videos = channels = same = 0
+        found, wrong = read_list(field("links"))
+        # One link again changes it; a whole list only adds what is new, so the same file can be loaded again later
+        known = self.store.known() if len(found) > 1 else set()
+        for link, own_category, own_limit in found:
+            if link.value in known:
+                same += 1
                 continue
-            link = parse_link(line)
-            if not link:
-                wrong.append(line.strip()[:60])
-            elif link.kind == "channel":
-                self.store.save_channel(link.value, category, limit)
+            if len(found) > 1:
+                known.add(link.value)
+            if link.kind == "channel":
+                self.store.save_channel(link.value, own_category or category, limit if own_limit is None else own_limit)
                 channels += 1
             else:
-                self.store.add_video(link.value, link.short, category=category, recommend="recommend" in form)
+                self.store.add_video(link.value, link.short, category=own_category or category, recommend="recommend" in form)
                 videos += 1
         added = " and ".join(f"{n} {name}{'s' if n > 1 else ''}" for n, name in ((videos, "video"), (channels, "channel")) if n)
         text = f"Added {added}." if added else ""
         if channels:
-            text += " Channel videos appear in a minute or two."
+            text += " Channel videos appear in a minute or two." if channels < 6 else " Channels are read one after another, so this takes a while."
+        if same:
+            text += f" {same} {'was' if same == 1 else 'were'} already there and stay{'s' if same == 1 else ''} unchanged, also if removed."
         if wrong:
-            text += " Not a YouTube video or channel link: " + ", ".join(wrong[:3])
-        self.back("/parent", text.strip() or "Paste a link first.", bad=bool(wrong) or not added)
+            text += " Not a YouTube video or channel link: " + ", ".join(wrong[:3]) + (f" and {len(wrong) - 3} more" if len(wrong) > 3 else "")
+        self.back(here, text.strip() or "Paste a link first.", bad=bool(wrong) or not (added or same))
 
     def channel(self, form, field):
-        url = field("url")
-        with self.store.read() as db:
-            row = db.execute("SELECT * FROM channels WHERE url = ?", (url,)).fetchone()
-        if not row:
-            return self.back("/parent/channels", "That channel was already removed.")
-        if field("do") == "remove":
-            self.store.remove_channel(url)
-            return self.back("/parent/channels", "Channel removed.")
-        self.store.save_channel(url, " ".join(field("category").split())[:40], row["max_items"])
-        self.back("/parent/channels", "Saved.")
+        do, page = field("do"), "/parent/channels"
+        if do == "find":
+            return self.find_channel(field("find")[:200])
+        channels = {c["url"]: c for c in self.channels()}
+        urls = [form["one"][0]] if "one" in form else form.get("url", [])  # "one": the button of a single channel
+        urls = [u for u in urls if u in channels]
+        if not urls:
+            return self.back(page, "Select at least one channel.", bad=True)
+        count = f"{len(urls)} channels" if len(urls) > 1 else channels[urls[0]]["name"] or "Channel"
+        if do == "remove":
+            self.store.remove_channels(urls)
+            return self.back(page, f"{count} removed.")
+        if do == "move":
+            category = " ".join(field("to").split())[:40]
+            self.store.set_category(urls, category)
+            return self.back(page, f"{count} moved to {category}." if category else f"{count}: category removed.")
+        # Saving one channel. Only another limit, or trying again, needs a new look at YouTube
+        old, category = channels[urls[0]], " ".join(field("category").split())[:40]
+        limit = pages.number(field("max_items"), old["max_items"])
+        if limit != old["max_items"] or do == "again":
+            self.store.save_channel(urls[0], category if "category" in form else old["category"], limit)
+        else:
+            self.store.set_category(urls, category)
+        self.back(page, f"{count}: {'reading it again now' if do == 'again' else 'saved'}.")
+
+    def find_channel(self, words):
+        """One box for everything: links are added, other words are looked up on YouTube."""
+        page = "/parent/channels"
+        if not words:
+            return self.back(page, "Write a name or paste a link.", bad=True)
+        found, wrong = read_list(words)
+        if found and not wrong and (words.startswith("@") or "youtu" in words.lower()):  # a word of 11 letters could be a video id
+            return self.add({"links": [words]}, lambda name, default="": {"links": words, "from": "channels"}.get(name, default))
+        try:
+            results = find_channels(words)
+        except YouTubeError as e:
+            log.warning("Channel search: %s", e)
+            return self.back(page, "YouTube did not answer the search. Try again later, or paste the channel's link.", bad=True, find=words)
+        self.send(pages.parent_channels(self.channels(), words, results, "", False))
 
     def videos(self, form, field):
         do, ids = field("do"), form.get("id", [])
@@ -615,6 +668,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.parent_words(words, self.store.blocked(), found, f"These words would block {len(found)} videos. Nothing is saved yet."))
         self.store.save_settings(blocked_words=words)
         self.back("/parent/words", f"Saved. {len(self.store.blocked())} videos are blocked.")
+
+    def cleanup(self, form, field):
+        if field("do") == "now":
+            count = self.store.clean_up()
+            return self.back("/parent/cleanup", f"{count} video{'' if count == 1 else 's'} removed.")
+        plan = {"views": min(pages.number(field("views")), 100), "days": min(pages.number(field("days")), 3650), "every": max(1, min(pages.number(field("every"), 1), 365))}
+        if field("do") != "save":
+            return self.send(pages.parent_cleanup(plan, self.settings["cleaned"], next_cleanup(self.settings), self.store.leaving(plan), "Nothing is saved or removed yet."))
+        self.store.save_cleanup(plan)
+        self.back("/parent/cleanup", "Saved." if plan["views"] or plan["days"] else "Saved. The clean-up is off.")
 
     def message(self, form, field):
         text, now = " ".join(field("text").split())[:100], int(time.time())
