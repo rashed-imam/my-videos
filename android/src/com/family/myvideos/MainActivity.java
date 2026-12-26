@@ -12,6 +12,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
@@ -120,6 +121,11 @@ public class MainActivity extends Activity {
             if (allowed) return null;
             return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked", null,
                     new ByteArrayInputStream(new byte[0]));
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            CookieManager.getInstance().flush();
         }
 
         @Override
@@ -349,6 +355,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (web != null) web.onPause();
+        CookieManager.getInstance().flush(); // or the family code is forgotten when the app is closed right after
     }
 
     @Override

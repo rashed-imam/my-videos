@@ -23,6 +23,7 @@ Each line is an issue on GitHub with its own checklist. They are built one by on
 
 ## Done
 
+- [x] 2.8: a video grows out of its picture and back, the list keeps its place, smoother scrolling
 - [x] 2.7: shimmer, page transitions and other loading animations
 - [x] 2.6: tasks with stars, a garden, a timer and a parent's answer; a sample video message
 - [x] 2.5: own rules for each device

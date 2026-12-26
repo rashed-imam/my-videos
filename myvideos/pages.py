@@ -48,7 +48,7 @@ def _document(title, body, page, scripts="app.js"):
         '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My Videos">'
         f'<title>{h(title)}</title><link rel="icon" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest">'
         f'<link rel="preconnect" href="https://i.ytimg.com"><link rel="preconnect" href="{NOCOOKIE}">'
-        f'<link rel="stylesheet" href="/static/app.css?v={__version__}"><script src="/static/loading.js?v={__version__}" defer></script><script src="/static/{scripts}?v={__version__}" defer></script>'
+        f'<link rel="stylesheet" href="/static/app.css?v={__version__}"><script src="/static/loading.js?v={__version__}" defer blocking="render"></script><script src="/static/{scripts}?v={__version__}" defer blocking="render"></script>'
         f'</head><body class="{page}" data-page="{page}">{body}</body></html>')
 
 
@@ -162,7 +162,7 @@ def about(v, title=True):
 def card(v, compact=False, note=False):
     length = f"<time>{duration(v.duration)}</time>" if v.duration else ""
     return (f'<a href="/watch/{v.id}" data-id="{v.id}"><div class="pic"><img class="thumb" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" '
-            f'alt="" loading="lazy">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{ago(v.published)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
+            f'alt="" loading="lazy" decoding="async">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{ago(v.published)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
 
 
 def number(text, default=0):
@@ -254,7 +254,7 @@ def tasks_page(tasks, stars, earned, say, library):
 
 def player(v, origin, options=""):
     # The sandbox stops the player from opening youtube.com
-    return (f'<iframe title="Video player" data-id="{v.id}" src="{NOCOOKIE}/embed/{v.id}?rel=0&amp;playsinline=1&amp;autoplay=1'
+    return (f'<iframe title="Video player" data-id="{v.id}" data-src="{NOCOOKIE}/embed/{v.id}?rel=0&amp;playsinline=1&amp;autoplay=1'
             f'&amp;enablejsapi=1&amp;origin={quote(origin, safe="")}{options}" sandbox="allow-scripts allow-same-origin allow-presentation" '
             'allow="autoplay; encrypted-media; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>')
 
@@ -271,7 +271,7 @@ def watch(v, library, origin):
     others = sorted(others, key=lambda x: (-x.recommended, x.category != v.category))[:UP_NEXT]
     up_next = f'<section><h2>Up next</h2><div class="grid">{"".join(map(card, others))}</div></section>' if others else ""
     return layout(
-        f'<div class="watch"><div class="player"><div class="screen">{player(v, origin)}<div class="end" hidden>'
+        f'<div class="watch"><div class="player"><div class="screen">{player(v, origin)}<img class="poster" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" alt=""><div class="end" hidden>'
         f'{card(others[0], compact=True) if others else ""}<p role="status"></p><button>Watch again</button></div></div>'
         f'<div class="about"><h1>{h(v.title)}</h1>{about(v, title=False)}<div class="actions">{toggle(v, "like", "Like", "Like")}'
         f'{toggle(v, "save", "Save to Watch later", "Save")}'

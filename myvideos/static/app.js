@@ -34,13 +34,14 @@ function clock(seconds) {
 
 // Adds the red progress bar, and the length when the page did not know it
 function decorate() {
+  shimmer();
   $$("a[data-id]").forEach((card) => {
     const seen = db[card.dataset.id], picture = $(".pic", card);
-    if (!seen?.d || $("i", picture)) return;
+    if (!seen?.d) return;
     if (!$("time", picture)) picture.append(Object.assign(document.createElement("time"), { textContent: clock(seen.d) }));
-    const bar = document.createElement("i");
+    const bar = $("i", picture) || document.createElement("i");
     bar.style.width = `${Math.min(100, ((seen.t || 0) / seen.d) * 100)}%`;
-    picture.append(bar);
+    if (!bar.parentElement) picture.append(bar);
   });
 }
 
@@ -188,8 +189,9 @@ checkTime();
 
 // Home ---------------------------------------------------------------------
 function startHome() {
-  const chips = $$(".chips button"), grid = $(".grid"), shelf = $(".shorts-shelf"), row = $(".shelf"), none = $(".none"), more = $(".more"), picks = $(".picks");
+  const chips = $$(".chips button"), grid = $(".grid"), none = $(".none"), more = $(".more"), picks = $(".picks");
   if (!grid) return;
+  let shelf = $(".shorts-shelf"), row = $(".shelf", shelf);
   const size = Number(more.dataset.size);
   let category = "", from = size, run = 0, busy = false, wait;
   const get = (extra) => getText(`/cards?${new URLSearchParams({ q: search.value.trim(), c: category, ...extra })}`);
@@ -234,10 +236,40 @@ function startHome() {
       decorate();
     } catch { return; } // scrolling again tries again
     finally { if (mine === run) { busy = false; settle(); } }
-    if (!more.hidden && more.getBoundingClientRect().top < innerHeight + 600) loadMore();
+    if (!more.hidden && more.getBoundingClientRect().top < innerHeight + 1500) loadMore();
   }
 
-  new IntersectionObserver((seen) => { if (seen[0].isIntersecting) loadMore(); }, { rootMargin: "600px" }).observe(more);
+  // Back from a video: the same cards at the same place, also those that came while scrolling
+  history.scrollRestoration = "manual";
+  addEventListener("pagehide", () => {
+    clearTimeout(wait);
+    settle();
+    const kept = { category, from, q: search.value, y: scrollY, more: more.hidden, none: none.hidden, shelf: shelf.hidden, picks: picks?.hidden };
+    // The first batch comes with the page anyway
+    if (from > size || category || search.value.trim()) Object.assign(kept, { grid: grid.innerHTML });
+    try { sessionStorage.setItem("home", JSON.stringify(kept)); } catch { sessionStorage.removeItem("home"); }
+  });
+  function comeBack() {
+    let kept;
+    try { kept = JSON.parse(sessionStorage.getItem("home")); } catch { /* storage is off */ }
+    if (!kept || performance.getEntriesByType("navigation")[0]?.type !== "back_forward") return false;
+    if (kept.grid) {
+      grid.innerHTML = kept.grid;
+      shelf = $(".shorts-shelf"); row = $(".shelf", shelf);
+      ({ category, from } = kept);
+      search.value = kept.q;
+      document.body.classList.toggle("searching", Boolean(kept.q));
+      [more.hidden, none.hidden, shelf.hidden] = [kept.more, kept.none, kept.shelf];
+      if (picks) picks.hidden = kept.picks;
+      chips.forEach((chip) => chip.setAttribute("aria-pressed", chip.value === category));
+    }
+    decorate();
+    scrollTo(0, kept.y);
+    return true;
+  }
+  const returned = comeBack();
+
+  new IntersectionObserver((seen) => { if (seen[0].isIntersecting) loadMore(); }, { rootMargin: "1500px" }).observe(more);
   search.form.onsubmit = (e) => { e.preventDefault(); search.blur(); };
   search.oninput = () => { clearTimeout(wait); wait = setTimeout(show, 200); };
   chips.forEach((chip) => {
@@ -248,7 +280,7 @@ function startHome() {
       show();
     };
   });
-  if (search.value) show();
+  if (search.value && !returned) show();
 }
 
 // You ----------------------------------------------------------------------
@@ -269,13 +301,17 @@ function startYou() {
 
 // Player: YouTube reports state, position and length; we send commands ------
 function startPlayer({ onState, onError, loops }) {
-  const frame = $("iframe"), origin = new URL(frame.src).origin;
+  const frame = $("iframe"), origin = new URL(frame.dataset.src).origin;
   let id = frame.dataset.id, playing = id, item = record(id), ready = false, state = null, saved = 0, wanted = null, seen = false;
   const send = (message) => frame.contentWindow.postMessage(JSON.stringify({ id: 1, channel: "widget", ...message }), origin);
   const command = (func, ...args) => send({ event: "command", func, args });
-  const hello = setInterval(() => (ready ? clearInterval(hello) : send({ event: "listening" })), 300);
+  // YouTube's player is heavy: it starts once the page has stopped moving
+  settled.then(() => {
+    frame.src = frame.dataset.src;
+    const hello = setInterval(() => (ready ? clearInterval(hello) : send({ event: "listening" })), 300);
+  });
 
-  // A spinner until YouTube's player answers; from then on it has its own
+  // The picture and a spinner stay until the video moves
   const here = () => frame.parentElement.classList.remove("waiting");
   frame.parentElement.classList.add("waiting");
   setTimeout(here, 10000);
@@ -286,18 +322,20 @@ function startPlayer({ onState, onError, loops }) {
     try { message = JSON.parse(e.data); } catch { return; }
     if (!ready) {
       ready = true;
-      here();
+      setTimeout(here, 1500); // it may wait for a tap, so its own button must show
       ["onStateChange", "onError"].forEach((name) => command("addEventListener", name));
       if (wanted) command("loadVideoById", wanted); // swiped before the player had started
     }
     const info = message.info && typeof message.info === "object" ? message.info : {};
     if (info.videoData?.video_id) playing = info.videoData.video_id;
     if (playing !== id) return; // still about the Short that was just swiped away
+    if (message.event === "onError") here();
     if (message.event === "onError") return onError(Number(message.info), id);
     const now = message.event === "onStateChange" ? message.info : info.playerState;
     if (info.duration) item.d = info.duration;
     if (typeof now === "number" && now !== state) {
       state = now;
+      if (state === 1) here();
       if (state === 1) { item.at = Date.now(); beat(); }
       onState(state);
       store();

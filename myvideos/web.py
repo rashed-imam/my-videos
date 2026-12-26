@@ -217,7 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send("" if route == "/cards" else pages.closed(rules.for_device(self.settings, self.viewer), limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons(), library=self.library()))
         library = self.library()
         if route == "/":
-            return self.send(pages.home(library))
+            # Going back shows the kept copy at once; app.js then asks whether videos are still open. Other visits fetch it anew
+            return self.send(pages.home(library), cache="private, no-cache")
         if route == "/cards":
             return self.send(pages.cards(library, self.query))
         if route == "/you":
