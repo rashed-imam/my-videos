@@ -1,0 +1,16 @@
+[Unit]
+Description=My Videos: send web traffic through the filter
+After=network-online.target docker.service ufw.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/myvideos/deploy/firewall.sh up
+ExecStop=/opt/myvideos/deploy/firewall.sh down
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

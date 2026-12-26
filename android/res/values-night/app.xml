@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page">#0F0F0F</color>
+    <color name="ink">#F1F1F1</color>
+    <style name="App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/red</item>
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:windowBackground">@color/page</item>
+    </style>
+</resources>

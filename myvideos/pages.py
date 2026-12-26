@@ -1,0 +1,528 @@
+"""HTML for the children's page and the parent page. Every value from outside goes through h()."""
+import json
+import time
+from html import escape as h
+from urllib.parse import quote, urlencode
+
+from . import __version__
+
+NOCOOKIE = "https://www.youtube-nocookie.com"
+PAGE_SIZE, UP_NEXT = 40, 20
+DOT = " \u00b7 "
+ICONS = {
+    "logo": '<circle cx="12" cy="12" r="10"/><path fill="#fff" d="m10 7.8 6.600 4.200-6.600 4.200Z"/>',
+    "home": '<path d="M12 3 3 10.500V21h6.500v-6h5v6H21V10.500Z"/>',
+    "shorts": '<path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm2.200 6v8l5.300-4Z"/>',
+    "you": '<path d="M12 3a4.500 4.500 0 1 1 0 9 4.500 4.500 0 0 1 0-9ZM3.500 21c0-4.500 3.800-7 8.500-7s8.500 2.500 8.500 7Z"/>',
+    "search": '<path d="M10.500 3a7.500 7.500 0 1 0 4.550 13.460L20 21.400 21.400 20l-4.940-4.950A7.500 7.500 0 0 0 10.500 3Zm0 2a5.500 5.500 0 1 1 0 11 5.500 5.500 0 0 1 0-11Z"/>',
+    "like": '<path d="M2 10h4v11H2Zm6 11V10l5-8c1.700 0 2.500 1.200 2.200 2.700L14.300 9H20c1.300 0 2.200 1.200 1.900 2.400l-2 8A2 2 0 0 1 18 21Z"/>',
+    "save": '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 4v5.500l4.500 2.700-1 1.700L11 12.600V6Z"/>',
+    "star": '<path d="m12 2 3 6.500 7 .900-5.200 4.900 1.400 7L12 17.800 5.800 21.300l1.400-7L2 9.400l7-.900Z"/>',
+    "play": '<path d="M7 4v16l13-8Z"/>',
+    "up": '<path d="m12 7-8 8 1.500 1.500L12 10l6.500 6.500L20 15Z"/>',
+    "down": '<path d="m12 17 8-8-1.500-1.500L12 14 5.500 7.500 4 9Z"/>',
+}
+
+
+def icon(name):
+    return f'<svg viewBox="0 0 24 24" aria-hidden="true">{ICONS[name]}</svg>'
+
+
+FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#f03"/>'
+           '<path fill="#fff" d="m10 7.800 6.600 4.200-6.600 4.200Z"/></svg>')
+MANIFEST = json.dumps({
+    "name": "My Videos", "short_name": "My Videos", "start_url": "/", "display": "standalone",
+    "background_color": "#ffffff", "theme_color": "#ffffff",
+    "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}]})
+
+
+def _document(title, body, page, scripts="app.js"):
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+        # YouTube's player refuses to play when it cannot see which page it is on
+        '<meta name="referrer" content="strict-origin-when-cross-origin">'
+        '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My Videos">'
+        f'<title>{h(title)}</title><link rel="icon" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest">'
+        f'<link rel="preconnect" href="https://i.ytimg.com"><link rel="preconnect" href="{NOCOOKIE}">'
+        f'<link rel="stylesheet" href="/static/app.css?v={__version__}"><script src="/static/{scripts}?v={__version__}" defer></script>'
+        f'</head><body class="{page}" data-page="{page}">{body}</body></html>')
+
+
+def layout(body, page="", library=None, title="My Videos"):
+    first_short = next((v.id for v in shorts(library or {})), None)
+    links = [("home", "/", "Home"), ("shorts", f"/watch/{first_short}" if first_short else "/shorts", "Shorts"), ("you", "/you", "You")]
+    nav = "".join(f'<a href="{url}"{" aria-current=page" if page == name else ""}>{icon(name)}{text}</a>' for name, url, text in links)
+    return _document(title, (
+        f'<header><a class="logo" href="/" aria-label="My Videos home">{icon("logo")}<b>My Videos</b></a>'
+        '<form action="/"><input class="search" type="search" name="q" placeholder="Search" aria-label="Search videos" maxlength="100" autocomplete="off"></form>'
+        f'<button class="find" aria-label="Search">{icon("search")}</button></header><nav>{nav}</nav><main>{body}</main>'), page)
+
+
+def message(title, text, link=True):
+    return f'<div class="message"><h1>{h(title)}</h1><p>{h(text)}</p>{"<a href=/>Back to My Videos</a>" if link else ""}</div>'
+
+
+def closed(settings, limit_reached=False, tasks=()):
+    if limit_reached:
+        text = f"You have watched your {spoken(settings['daily_limit'] * 60)} for today. See you tomorrow!"
+    elif settings["paused"]:
+        text = "A parent has paused videos for now."
+    else:
+        text = f"Videos are open from {clock_time(settings['hours'][0])} to {clock_time(settings['hours'][1])}."
+    return layout(message("Video time is over", text, link=False) + earn(tasks) + ask_box("Ask for more time", "More time, please"), "closed")
+
+
+def earn(tasks):
+    """What a child can do for extra minutes. Codes are never on this page."""
+    if not tasks:
+        return ""
+    rows = "".join(f'<li><div><b>{h(t["task"])}</b><span class="dim">+{t["minutes"]} min</span></div><button data-task="{t["at"]}">I did it</button></li>' for t in tasks)
+    return (f'<section class="earn"><h2>{icon("star")}Earn more time</h2><ul class="list">{rows}</ul>'
+            '<form class="redeem"><input name="code" maxlength="12" required placeholder="Coupon code" aria-label="Coupon code" autocomplete="off" autocapitalize="characters"><button>Use code</button></form></section>')
+
+
+def gate(notice=""):
+    problem = f'<p role="alert"><b>{h(notice)}</b></p>' if notice else ""
+    return layout(f'<div class="message"><h1>Family code</h1><p>Ask a parent for the code. This device needs it once.</p>{problem}</div>'
+                  '<form class="redeem gate" method="post" action="/enter"><input name="code" maxlength="20" required autofocus aria-label="Family code" autocomplete="off" autocapitalize="characters">'
+                  '<button>Open</button></form><p class="message"><a href="/parent">Parent page</a> <a class="app-settings" href="/app-settings" hidden>App settings</a></p>', "gate")
+
+
+def ask_box(label, text=""):
+    """A child's wish for the parents. With a text it is one button, otherwise the child writes."""
+    if text:
+        return f'<div class="ask"><button data-text="{h(text)}">{label}</button></div>'
+    return (f'<form class="ask"><label>{label}<input name="text" maxlength="100" required placeholder="Dinosaur videos" autocomplete="off"></label>'
+            '<button>Ask</button></form>')
+
+
+def spoken(seconds):
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return " ".join(x for x in (f"{hours} h" if hours else "", f"{minutes} min" if minutes or not hours else "") if x)
+
+
+def clock_time(value):
+    hour, minute = map(int, value.split(":"))
+    return f"{hour % 12 or 12}:{minute:02} {'am' if hour < 12 else 'pm'}"
+
+
+def duration(seconds):
+    hours, rest = divmod(int(seconds), 3600)
+    return f"{hours}:{rest // 60:02}:{rest % 60:02}" if hours else f"{rest // 60}:{rest % 60:02}"
+
+
+def ago(then):
+    """"3 hours ago", as on YouTube; empty when the date is not known."""
+    if not then:
+        return ""
+    passed = max(0, int(time.time()) - then)
+    for size, unit in ((31536000, "year"), (2592000, "month"), (604800, "week"), (86400, "day"), (3600, "hour"), (60, "minute")):
+        if count := passed // size:
+            return f"{count} {unit}{'s' if count > 1 else ''} ago"
+    return "Just now"
+
+
+# Children's pages -----------------------------------------------------------
+
+def picks(library):
+    """What parents recommended, newest recommendation first."""
+    return sorted((v for v in library.values() if v.recommended), key=lambda v: -v.recommended)
+
+
+def shorts(library):
+    return sorted((v for v in library.values() if v.short), key=lambda v: -v.recommended)
+
+
+def byline(v):
+    return DOT.join(x for x in (v.channel, v.category) if x) or "My Videos"
+
+
+def when(v):
+    return f"{DOT}{ago(v.published)}" if v.published else ""
+
+
+def about(v, title=True):
+    line = byline(v)
+    return (f'<div class="info"><div class="avatar tone{sum(line.encode()) % 6}" aria-hidden="true">{h(line[0].upper())}</div>'
+            f'<div>{f"<div class=title>{h(v.title)}</div>" if title else ""}<div class="dim">{h(line)}{when(v)}</div></div></div>')
+
+
+def card(v, compact=False, note=False):
+    length = f"<time>{duration(v.duration)}</time>" if v.duration else ""
+    return (f'<a href="/watch/{v.id}" data-id="{v.id}"><div class="pic"><img class="thumb" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" '
+            f'alt="" loading="lazy">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{ago(v.published)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
+
+
+def number(text, default=0):
+    return int(text) if text and text.isascii() and text.isdigit() and len(text) < 9 else default
+
+
+def cards(library, query):
+    """Plain cards for app.js: search results, the next batch, or chosen ids."""
+    if "ids" in query:
+        return "".join(card(library[i]) for i in query["ids"].split(",")[:60] if i in library)
+    words, category, short = query.get("q", "").lower().split(), query.get("c", ""), "short" in query
+    start = number(query.get("from"))
+    hits = [v for v in (shorts(library) if short else library.values()) if v.short == short and category in ("", v.category)
+            and (not words or all(w in f"{v.title} {byline(v)}".lower() for w in words))]
+    return "".join(card(v, compact=short) for v in hits[start:start + PAGE_SIZE])
+
+
+def home(library):
+    if not library:
+        return layout(message("No videos yet", "Ask a parent to add some on the parent page.", link=False)
+                      + '<p class="message"><a href="/parent">Parent page</a></p>', "home")
+    names = sorted({v.category for v in library.values() if v.category}, key=str.lower)
+    chips = "".join(f'<button value="{h(c)}" aria-pressed="{"false" if c else "true"}">{h(c or "All")}</button>' for c in ["", *names])
+    short_cards = cards(library, {"short": "1"})
+    chosen = "".join(card(v, note=True) for v in picks(library)[:UP_NEXT])
+    chosen = f'<section class="picks"><h2>{icon("star")}Recommended for you</h2><div class="shelf">{chosen}</div></section>' if chosen else ""
+    # Shorts sit after the first row, as on YouTube (the grid fills the row around them)
+    first, end, rest = cards(library, {}).partition("</a>")
+    return layout(
+        f'<div class="chips">{chips}</div>{chosen}<div class="grid">{first}{end}<section class="shorts-shelf"{"" if short_cards else " hidden"}>'
+        f'<h2>{icon("shorts")}Shorts</h2><div class="shelf">{short_cards}</div></section>{rest}</div>'
+        f'<div class="more" data-size="{PAGE_SIZE}"></div><div class="none" hidden><p class="message">No videos found</p>' + ask_box("Ask a parent to add it") + "</div>", "home", library)
+
+
+def you(library, tasks=()):
+    def section(name, title, empty):
+        return f'<section class="{name}"><h2>{title}</h2><p class="dim">{empty}</p><div class="shelf"></div></section>'
+
+    return layout(earn(tasks) + section("history", "History", "Videos you watch will show here.")
+                  + section("later", "Watch later", "Tap Save under a video to keep it here.")
+                  + section("liked", "Liked videos", "Tap Like under a video to keep it here.")
+                  + '<p><a class="dim" href="/parent">Parent page</a></p>'
+                  + ask_box("Ask a parent for a video")
+                  # The Android app catches this address and asks for its password; app.js shows it only there
+                  + '<p><a class="dim app-settings" href="/app-settings" hidden>App settings</a></p>', "you", library)
+
+
+def player(v, origin, options=""):
+    # The sandbox stops the player from opening youtube.com
+    return (f'<iframe title="Video player" data-id="{v.id}" src="{NOCOOKIE}/embed/{v.id}?rel=0&amp;playsinline=1&amp;autoplay=1'
+            f'&amp;enablejsapi=1&amp;origin={quote(origin, safe="")}{options}" sandbox="allow-scripts allow-same-origin allow-presentation" '
+            'allow="autoplay; encrypted-media; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>')
+
+
+def toggle(v, act, label, text=""):
+    return f'<button data-act="{act}" data-for="{v.id}" aria-label="{label}" aria-pressed="false">{icon(act)}{text}</button>'
+
+
+def watch(v, library, origin):
+    if v.short:
+        return _shorts(v, library, origin)
+    # Up next: recommended, then the same category, then the rest
+    others = [x for x in library.values() if x.id != v.id and not x.short]
+    others = sorted(others, key=lambda x: (-x.recommended, x.category != v.category))[:UP_NEXT]
+    up_next = f'<section><h2>Up next</h2><div class="grid">{"".join(map(card, others))}</div></section>' if others else ""
+    return layout(
+        f'<div class="watch"><div class="player"><div class="screen">{player(v, origin)}<div class="end" hidden>'
+        f'{card(others[0], compact=True) if others else ""}<p role="status"></p><button>Watch again</button></div></div>'
+        f'<div class="about"><h1>{h(v.title)}</h1>{about(v, title=False)}<div class="actions">{toggle(v, "like", "Like", "Like")}'
+        f'{toggle(v, "save", "Save to Watch later", "Save")}'
+        '<button class="auto" role="switch" aria-checked="false">Autoplay<span class="switch"></span></button></div></div></div>'
+        f"{up_next}</div>", "watching", library, v.title)
+
+
+def _shorts(v, library, origin):
+    ids = [x.id for x in shorts(library)]
+    at = ids.index(v.id)
+    # ponytail: app.js swipes through these without loading a page; load more on the way if 500 is ever too few
+    ids = ids[max(0, at - 50):at + 500]
+    # Around the player: the pictures of the Shorts before and after it, which app.js slides in under the finger
+    return layout(
+        f'<div class="stage" data-ids="{",".join(ids)}"><div class="track">{player(v, origin, "&amp;controls=0&amp;fs=0")}'
+        '<img class="before" alt="" hidden><img class="cover" alt="" hidden><img class="after" alt="" hidden></div>'
+        f'<div class="swipe">{icon("play")}</div><div class="bar">{about(v)}{toggle(v, "like", "Like")}</div></div>'
+        f'<div class="steps"><button class="prev" aria-label="Previous">{icon("up")}</button>'
+        f'<button class="next" aria-label="Next">{icon("down")}</button></div>', "shorts", library, v.title)
+
+
+# Parent pages ---------------------------------------------------------------
+
+def _parent(body, tab="", notice="", bad=False):
+    tabs = [("", "Home"), ("videos", "Videos"), ("channels", "Channels"), ("time", "Time"), ("rewards", "Rewards"), ("report", "Report"), ("settings", "Settings")]
+    nav = "".join(f'<a href="/parent{"/" + t if t else ""}"{" aria-current=page" if t == tab else ""}>{name}</a>' for t, name in tabs)
+    note = f'<p class="notice{" bad" if bad else ""}" role="status">{h(notice)}</p>' if notice else ""
+    return _document("Parent page", (
+        f'<header><a class="logo" href="/">{icon("logo")}<b>Parent page</b></a>'
+        f'<form method="post" action="/parent/logout"><button class="plain">Sign out</button></form></header>'
+        f'<div class="tabs">{nav}</div><main>{note}{body}</main>'), "parent", "parent.js")
+
+
+def login(notice="", ready=True):
+    if not ready:
+        body = "<h1>Parent page</h1><p>No password is set yet. On the computer running My Videos, run:</p><pre>sudo myvideos set-password</pre>"
+    else:
+        problem = f'<p class="notice bad" role="alert">{h(notice)}</p>' if notice else ""
+        body = (f"<h1>Parent page</h1>{problem}"
+                '<form method="post" action="/parent/login"><label>Password<input type="password" name="password" required autofocus '
+                'autocomplete="current-password"></label><button>Sign in</button></form><p><a href="/">Back to My Videos</a></p>')
+    return _document("Parent page", f'<main class="login">{body}</main>', "parent", "parent.js")
+
+
+def _button(action, label, confirm="", style="plain", **fields):
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{h(str(v))}">' for k, v in fields.items())
+    ask = f' data-confirm="{h(confirm)}"' if confirm else ""
+    return f'<form method="post" action="{action}"{ask}>{hidden}<button class="{style}">{label}</button></form>'
+
+
+def _device_row(d, limit):
+    share = f'<progress max="{limit * 60}" value="{min(d["today"], limit * 60)}"></progress>' if limit else ""
+    text = f"{spoken(d['today'])} today" + (f" of {spoken(limit * 60)}" if limit else "") + (DOT + "watching now" if d["now"] else "")
+    return f'<div><b>{h(d["name"])}</b><span class="dim">{text}</span>{share}</div>'
+
+
+MESSAGES = ("Dinner time!", "Time to pray", "Homework first", "Come here, please", "Bedtime soon")
+
+
+def parent_home(data, s, devices, requests, notice, bad):
+    now = time.time()
+    extra = s["bonus_until"] > now
+    if s["paused"]:
+        state, detail = "Paused", "No child can watch until you open videos again."
+    elif extra:
+        state, detail = "Extra time", f"Open for {spoken(s['bonus_until'] - now)} more."
+    elif data["open"]:
+        state, detail = "Open", f"Until {clock_time(s['hours'][1])}." if s["hours"] else "Children can watch now."
+    else:
+        state, detail = "Closed", f"Opens at {clock_time(s['hours'][0])}."
+    if s["daily_limit"]:
+        detail += f" {spoken(s['daily_limit'] * 60)} a day for each device."
+    controls = (_button("/parent/pause", "Open videos" if s["paused"] else "Pause all", style="", paused=0 if s["paused"] else 1)
+                + _button("/parent/bonus", "+15 min", minutes=15) + _button("/parent/bonus", "+30 min", minutes=30)
+                + (_button("/parent/bonus", "End extra time", minutes=0) if extra else ""))
+
+    asked = "".join(
+        f'<li><div><b>{h(r["text"])}</b><span class="dim">{h(s["device_names"].get(r["device"]) or r["device"])}{DOT}{ago(r["at"])}</span></div>'
+        + (_button("/parent/coupon", "Approve", style="", approve=r["coupon"], device=r["device"]) if r["coupon"] else
+           _button("/parent/bonus", "Give 15 min", style="", minutes=15, request=r["id"]) if r["text"] == "More time, please" else
+           f'<a href="https://www.youtube.com/results?{h(urlencode({"search_query": r["text"]}))}" target="_blank" rel="noopener noreferrer">Find on YouTube</a>')
+        + _button("/parent/request", "Done", id=r["id"]) + "</li>" for r in requests)
+    asked = f'<h2>Your children ask</h2><ul class="list">{asked}</ul>' if asked else ""
+
+    todo = [(data["pending"], "waiting for your approval", "/parent/videos?show=pending"), (data["blocked"], "blocked by a word in the title", "/parent/videos?show=blocked"),
+            (data["problem"], "can't play here", "/parent/videos?show=problem")]
+    todo = "".join(f'<li><a href="{url}">{n:,} video{"s" if n > 1 else ""} {text}</a></li>' for n, text, url in todo if n)
+    if data["failing"]:
+        todo += f'<li><a href="/parent/channels">{data["failing"]} channel{"s" if data["failing"] > 1 else ""} could not be read</a></li>'
+    if data["channels"] and data["crawler"] != "Working":
+        todo += "<li><span>New channel videos are not arriving: the crawler is not running</span></li>"
+    todo = f'<h2>Worth a look</h2><ul class="todo">{todo}</ul>' if todo else ""
+
+    shown = s["message"] if s["message"] and s["message"]["until"] > now else None
+    ready = "".join(f'<button class="plain" name="text" value="{m}" formnovalidate>{m}</button>' for m in MESSAGES)
+    current = f'<div class="inline"><span>On screen: <b>{h(shown["text"])}</b></span>{_button("/parent/message", "Take it down", text="")}</div>' if shown else ""
+    watching = "".join(f"<li>{_device_row(d, s['daily_limit'])}</li>" for d in devices if d["today"] or d["now"])
+    watching = f'<ul class="list">{watching}</ul>' if watching else '<p class="dim">Nobody has watched today.</p>'
+    facts = [("Videos children can see", f"{data['shown']:,}"), ("Recommended now", data["picks"]), ("Allowed channels", data["channels"]),
+             ("Channel crawler", data["crawler"]), ("Network filter", data["filter"])]
+    return _parent(
+        f'<section class="hero"><p class="dim">Videos are</p><h1>{state}</h1><p>{detail}</p><div class="inline wrap">{controls}</div></section>{asked}{todo}'
+        f'<h2>Today</h2>{watching}'
+        f'<h2>Send a message to every screen</h2>{current}<form method="post" action="/parent/message" class="talk"><div class="inline wrap">{ready}</div></form>'
+        '<form method="post" action="/parent/message" class="inline"><input name="text" maxlength="100" required aria-label="Your own message" placeholder="Your own words" autocomplete="off">'
+        '<button>Send</button></form><p class="dim">It pauses the video and stays until the child taps OK.</p>'
+        '<h2>Add</h2><form method="post" action="/parent/add" class="inline"><input name="links" required aria-label="YouTube link" placeholder="Paste a YouTube link or @channel" autocomplete="off">'
+        '<button>Add</button></form><p><a href="/parent/add">More choices</a></p>'
+        f'<h2>Status</h2><dl>{"".join(f"<dt>{a}</dt><dd>{h(str(b))}</dd>" for a, b in facts)}</dl>', "", notice, bad)
+
+
+def parent_add(categories, notice, bad):
+    options = "".join(f'<option value="{h(c)}">' for c in categories)
+    return _parent(
+        '<h1>Add a video, Short or channel</h1><form method="post" action="/parent/add" class="stack">'
+        '<label>YouTube link<textarea name="links" rows="3" required placeholder="Paste one or more links, one per line"></textarea></label>'
+        f'<label>Category (optional)<input name="category" maxlength="40" list="categories" placeholder="Cartoons"></label><datalist id="categories">{options}</datalist>'
+        '<label>For channels: how many videos to add<select name="max_items"><option value="0">All of them</option><option value="50">Newest 50</option>'
+        '<option value="200">Newest 200</option><option value="1000">Newest 1,000</option></select></label>'
+        '<label class="check"><input type="checkbox" name="recommend">Recommend these videos to the children now</label><button>Add</button></form>', "add", notice, bad)
+
+
+def parent_time(s, devices, notice, bad):
+    start, end = s["hours"] or ("16:00", "19:00")
+    choices = sorted({0, 15, 30, 45, 60, 90, 120, 180, 240, s["daily_limit"]})
+    options = "".join(f'<option value="{m}"{" selected" if m == s["daily_limit"] else ""}>{spoken(m * 60) if m else "No limit"}</option>' for m in choices)
+    rows = "".join(
+        f'<li>{_device_row(d, s["daily_limit"])}<form method="post" action="/parent/device" class="inline"><input type="hidden" name="device" value="{h(d["device"])}">'
+        f'<input name="name" value="{h(s["device_names"].get(d["device"], ""))}" maxlength="30" aria-label="Name" placeholder="Name, e.g. Tablet"><button class="plain">Save</button></form></li>'
+        for d in devices)
+    rows = f'<ul class="list">{rows}</ul>' if rows else '<p class="dim">Devices appear here once a child watches something.</p>'
+    return _parent(
+        '<h1>Time</h1><form method="post" action="/parent/time" class="stack"><fieldset><legend>Daily limit</legend>'
+        f'<label>Watching time a day, for each device<select name="daily_limit">{options}</select></label>'
+        '<p class="dim">Only playing time counts. Extra time you give, or they earn, is not counted.</p></fieldset>'
+        f'<fieldset><legend>Video hours</legend><label class="check"><input type="checkbox" name="limit"{" checked" if s["hours"] else ""}>Only allow videos between these times</label>'
+        f'<div class="inline"><input type="time" name="start" value="{start}" required aria-label="From"><input type="time" name="end" value="{end}" required aria-label="To"></div>'
+        f"</fieldset><button>Save</button></form>{_reminders(s)}<h2>Devices</h2>{rows}"
+        '<p class="dim">A device is known by its network address. Reserve fixed addresses in the router, or a device may start again at zero.</p>', "time", notice, bad)
+
+
+def _reminders(s):
+    def one(name, title, extra=""):
+        clip = s["clips"].get(name)
+        kind = "video" if clip and clip["type"].startswith("video/") else "audio"
+        player = (f'<{kind} controls preload="metadata" src="/clip/{name}?v={clip["id"]}"></{kind}><button class="plain" name="drop" value="{name}">Remove recording</button>'
+                  if clip else "")
+        return (f'<fieldset><legend>{title}</legend>{extra}<label>Message (empty = off)<input name="{name}" maxlength="100" value="{h(s["reminders"].get(name, ""))}"></label>'
+                f'{player}<label class="file">{"Replace the recording" if clip else "Add your own voice or video"}<input type="file" accept="audio/*,video/*" data-for="{name}"></label></fieldset>')
+
+    every = (f'<label>After every ... minutes of watching<input type="number" name="break_every" min="5" max="240" value="{s["break_every"]}" required></label>')
+    return ('<h2>Reminders</h2><p>A reminder stops the video and stays until the child taps OK. Record yourself on this phone and choose the file: '
+            'your own voice works best. Without a recording, the page reads the message aloud where the device can.</p>'
+            f'<form method="post" action="/parent/reminders" class="stack">{one("five", "5 minutes left")}{one("one", "1 minute left")}{one("break", "Take a break", every)}'
+            '<button>Save reminders</button></form>')
+
+
+TASKS = (("Read 10 pages", 15), ("Tidy your room", 15), ("Finish homework", 30), ("Help in the kitchen", 15), ("Play outside for 30 minutes", 30))
+
+
+def parent_rewards(open_ones, used, names, notice, bad):
+    ideas = "".join(f'<button type="button" class="plain idea" data-minutes="{m}">{t}</button>' for t, m in TASKS)
+    rows = "".join(f'<li><div><b>{h(c["task"])}</b><span class="dim">+{c["minutes"]} min</span></div><code>{c["code"]}</code>{_button("/parent/coupon", "Remove", remove=c["code"])}</li>' for c in open_ones)
+    done = "".join(f'<li><div><b>{h(c["task"])}</b><span class="dim">+{c["minutes"]} min{DOT}{h(names.get(c["device"]) or c["device"])}{DOT}{ago(c["used"])}</span></div></li>' for c in used)
+    minutes = "".join(f'<option{" selected" if m == 15 else ""}>{m}</option>' for m in (5, 10, 15, 20, 30, 45, 60))
+    return _parent(
+        '<h1>Rewards</h1><p>Give a task and its minutes. Your children see the task, not the code. Once it is done, tell them the code or write it on paper. '
+        'They can also tap <b>I did it</b>, and you approve it on Home.</p>'
+        f'<form method="post" action="/parent/coupon" class="stack"><label>Task<input name="task" maxlength="80" required autocomplete="off"></label><div class="inline wrap">{ideas}</div>'
+        f'<label>Extra minutes<select name="minutes">{minutes}</select></label><button>Make a coupon</button></form>'
+        f'<h2>Open</h2>{f"<ul class=list>{rows}</ul>" if rows else "<p class=dim>No coupons yet.</p>"}<p class="dim">Each code works once. Its minutes start when it is used, on that device only, even after the daily limit or outside video hours.</p>'
+        + (f'<h2>Earned</h2><ul class="list">{done}</ul>' if done else ""), "rewards", notice, bad)
+
+
+def _bars(days):
+    """Minutes a day as an SVG: the security policy allows no inline styles, so sizes are attributes."""
+    peak = max(s for _, s in days) / 60
+    top = next((n for n in (10, 20, 30, 60, 120, 180, 240, 360, 480, 720) if n >= peak), 1440)
+    width, height, left, base = 350, 190, 44, 160
+    step, full = (width - left) / len(days), base - 14
+    parts = [f'<line x1="{left}" x2="{width}" y1="{base - full * n / top}" y2="{base - full * n / top}"/><text x="{left - 6}" y="{base - full * n / top + 4}" text-anchor="end">{n // 60 if top > 120 else n}{" h" if top > 120 else ""}</text>'
+             for n in ((0, top // 2, top) if top <= 120 or top % 120 == 0 else (0, top))]
+    for n, (name, seconds) in enumerate(days):
+        x, tall = left + step * n + step / 2, full * seconds / 60 / top
+        label = "Today" if n == len(days) - 1 else time.strftime("%a", time.strptime(name, "%Y-%m-%d"))
+        r = min(4, tall)
+        bar = f'<path d="M{x - 12} {base}V{base - tall + r}q0-{r} {r}-{r}h{24 - 2 * r}q{r} 0 {r} {r}V{base}Z"/>' if seconds else ""
+        parts.append(f'<g><title>{label}: {spoken(seconds)}</title><rect x="{x - step / 2}" y="0" width="{step}" height="{base}"/>{bar}<text x="{x}" y="{base + 18}" text-anchor="middle">{label}</text></g>')
+    table = "".join(f"<tr><th>{name}</th><td>{spoken(seconds)}</td></tr>" for name, seconds in days)
+    unit = "Hours" if top > 120 else "Minutes"
+    return (f'<figure><figcaption>{unit} watched, last 7 days</figcaption><svg class="bars" viewBox="0 0 {width} {height}" role="img" aria-label="{unit} watched on each of the last 7 days">{"".join(parts)}</svg>'
+            f"<details><summary>Show as a table</summary><table>{table}</table></details></figure>")
+
+
+def parent_report(s, data, devices, notice, bad):
+    total = sum(seconds for _, seconds in data["days"])
+    names = {d["device"]: d["name"] for d in devices}
+    body = f'<h1>Report</h1><p class="big">{spoken(total)}</p><p class="dim">on all devices in the last 7 days{DOT}{spoken(total / 7)} a day</p>{_bars(data["days"])}'
+    if not s["report"]:
+        return _parent(body + '<h2>Which videos?</h2><p>My Videos counts minutes only. It does not remember what your children watch unless you turn this on. '
+                       'You would then see their channels and videos of the last 30 days. Consider telling them.</p>'
+                       + _button("/parent/report", "Turn on the watch report", style="", on=1), "report", notice, bad)
+    most = data["channels"][0]["seconds"] if data["channels"] else 0
+    channels = "".join(f'<li><div><b>{h(c["name"])}</b><span class="dim">{spoken(c["seconds"])}</span><progress max="{most or 1}" value="{c["seconds"]}"></progress></div></li>' for c in data["channels"])
+    recent = "".join(f'<li><label><img src="https://i.ytimg.com/vi/{v["id"]}/mqdefault.jpg" alt="" loading="lazy"><span><b>{h(v["title"] or v["id"])}</b>'
+                     f'<span class="dim">{h(names.get(v["device"], v["device"]))}{DOT}{spoken(v["seconds"])}{DOT}{ago(v["last"])}</span></span></label></li>' for v in data["recent"])
+    empty = '<p class="dim">Nothing yet.</p>'
+    return _parent(body + f'<h2>Favourite channels</h2>{f"<ul class=list>{channels}</ul>" if channels else empty}<h2>Watched lately</h2>{f"<ul class=list>{recent}</ul>" if recent else empty}'
+                   + _button("/parent/report", "Turn off and delete the history", "Delete the list of watched videos?", "plain danger", on=0), "report", notice, bad)
+
+
+SUGGESTED_WORDS = ("\u09a7\u09b0\u09cd\u09b7\u09a3", "\u09b9\u09a4\u09cd\u09af\u09be", "\u0996\u09c1\u09a8", "\u09a8\u09bf\u09b9\u09a4", "\u09b2\u09be\u09b6", "\u09ae\u09b0\u09a6\u09c7\u09b9",
+                   "\u09b8\u0982\u0998\u09b0\u09cd\u09b7", "\u09ae\u09be\u09b0\u09a7\u09b0", "\u09af\u09cc\u09a8", "\u0986\u09a4\u09cd\u09ae\u09b9\u09a4\u09cd\u09af\u09be",
+                   "rape", "murder", "killed", "suicide", "dead body", "porn", "sex", "gore", "18+")
+
+
+def parent_words(words, blocked, found, notice, bad=False):
+    matches = "".join(f'<li><div><b>{h(title)}</b><span class="dim">{h(word)}</span></div></li>' for title, word in list(found.items())[:100])
+    matches = f'<h2>These would be blocked</h2><ul class="list">{matches}</ul>' if matches else ""
+    return _parent(
+        '<h1>Blocked words</h1><p>Channel videos with one of these words in the title are kept away from the children. '
+        'Spellings such as <b>mur/der</b> are caught too. Videos you added one by one or recommended are always shown.</p>'
+        '<form method="post" action="/parent/words" class="stack"><label>Words, one per line'
+        f'<textarea name="words" rows="8" class="words" data-suggested="{h(chr(10).join(SUGGESTED_WORDS))}">{h(chr(10).join(words))}</textarea></label>'
+        '<div class="inline wrap"><button name="do" value="save">Save</button><button name="do" value="try" class="plain">See what it blocks</button>'
+        '<button type="button" class="plain suggest">Add suggested words</button></div></form>'
+        f'<p><a href="/parent/videos?show=blocked">{len(blocked):,} videos are blocked now</a>. A title does not tell everything, so still look through new channels.</p>{matches}', "videos", notice, bad)
+
+
+def _channel_row(c):
+    name = h(c["name"] or c["url"].rsplit("/", 1)[-1])
+    details = [f"{c['count']:,} videos"]
+    if c["max_items"]:
+        details.append(f"newest {c['max_items']:,} of each kind")
+    if not c["complete"] and not c["error"]:
+        details.append("reading now")
+    error = f'<span class="error">{h(c["error"])}</span>' if c["error"] else ""
+    remove = _button("/parent/channel", "Remove", "Remove this channel and all its videos?", "plain danger", url=c["url"], do="remove")
+    return (f'<li><div><b>{name}</b><span class="dim">{DOT.join(details)}</span>{error}</div>'
+            f'<form method="post" action="/parent/channel" class="inline"><input type="hidden" name="url" value="{h(c["url"])}">'
+            f'<input name="category" value="{h(c["category"])}" maxlength="40" aria-label="Category" placeholder="Category">'
+            f'<button class="plain" name="do" value="save">Save</button></form>{remove}</li>')
+
+
+def parent_channels(channels, notice, bad):
+    items = "".join(map(_channel_row, channels))
+    listing = f'<ul class="list">{items}</ul>' if items else "<p>No channels yet. Paste a channel link on the Add page.</p>"
+    return _parent(f'<h1>Allowed channels</h1><p class="dim">New videos are added every hour.</p>{listing}', "channels", notice, bad)
+
+
+SHOW = {"ok": "Shown", "picked": "Recommended", "blocked": "Blocked", "pending": "Waiting", "problem": "Can't play", "hidden": "Removed"}
+
+
+def _video_row(v, word=""):
+    facts = [v["channel"] or "Added by you", "Short" if v["short"] else "", duration(v["duration"]) if v["duration"] else "", ago(v["published"]),
+             f"Blocked word: {word}" if word else ""]
+    details = h(DOT.join(filter(None, facts)))
+    pick = ""
+    if v["state"] == "ok" and not v["problem"] and not word:
+        do, name = ("unpick", "Stop recommending") if v["recommended"] else ("pick", "Recommend")
+        pick = f'<button class="plain" name="{do}" value="{v["id"]}">{name}</button>'
+    if v["recommended"]:  # its own form stands after the list, because forms cannot be nested
+        pick += (f'<span class="inline wide"><input form="note-{v["id"]}" name="note" value="{h(v["note"])}" maxlength="100" aria-label="Note for the children"'
+                 f' placeholder="Add a note: Watch this together!"><button form="note-{v["id"]}" class="plain">Save note</button></span>')
+    return (f'<li><label><input type="checkbox" name="id" value="{v["id"]}"><img src="https://i.ytimg.com/vi/{v["id"]}/mqdefault.jpg" alt="" loading="lazy">'
+            f'<span><b>{h(v["title"] or v["id"])}</b><span class="dim">{details}</span></span></label>'
+            f'<a href="https://www.youtube.com/watch?v={v["id"]}" target="_blank" rel="noopener noreferrer">View</a>{pick}</li>')
+
+
+def parent_videos(videos, show, words, page, more, blocked, notice, bad):
+    filters = "".join(f'<a href="/parent/videos?show={k}"{" aria-current=page" if k == show else ""}>{name}</a>' for k, name in SHOW.items())
+    actions = {"ok": [("pick", "Recommend"), ("hide", "Remove")], "picked": [("unpick", "Stop recommending"), ("hide", "Remove")], "pending": [("show", "Allow"), ("hide", "Remove")],
+               "blocked": [("clear", "Show anyway"), ("hide", "Remove")], "problem": [("show", "Try again"), ("hide", "Remove")], "hidden": [("show", "Allow again")]}[show]
+    items = "".join(_video_row(v, blocked.get(v["id"], "")) for v in videos)
+    notes = "".join(f'<form method="post" action="/parent/note" id="note-{v["id"]}"><input type="hidden" name="id" value="{v["id"]}"></form>' for v in videos if v["recommended"])
+    buttons = "".join(f'<button name="do" value="{do}" class="{"plain" if do == "hide" else ""}">{name} selected</button>' for do, name in actions)
+    here = {"show": show, "q": words}
+    pager = "".join(f'<a href="/parent/videos?{h(urlencode({**here, "page": n}))}">{name}</a>' for n, name, on in
+                    ((page - 1, "Newer", page > 0), (page + 1, "Older", more)) if on)
+    listing = (f'<form method="post" action="/parent/videos"><input type="hidden" name="show" value="{show}">'
+               f'<input type="hidden" name="q" value="{h(words)}"><input type="hidden" name="page" value="{page}"><div class="bulk">'
+               f'<label class="check"><input type="checkbox" class="all">Select all</label>{buttons}</div><ul class="list">{items}</ul></form>{notes}'
+               f'<p class="pager">{pager}</p>') if items else (
+        "<p>Nothing is recommended yet. Open Videos and press Recommend beside one.</p>" if show == "picked" else "<p>Nothing here.</p>")
+    return _parent(f'<div class="head"><h1>Videos</h1><a href="/parent/words">Blocked words</a><a href="/parent/add">Add</a></div><div class="tabs small">{filters}</div><form action="/parent/videos" class="inline">'
+                   f'<input type="hidden" name="show" value="{show}"><input type="search" name="q" value="{h(words)}" placeholder="Search title or channel" aria-label="Search" maxlength="100">'
+                   f"<button class=plain>Search</button></form>{listing}", "videos", notice, bad)
+
+
+def parent_settings(s, client, certificate, notice, bad):
+    def tick(name, on, text):
+        return f'<label class="check"><input type="checkbox" name="{name}"{" checked" if on else ""}>{text}</label>'
+
+    download = ' <a href="/certificate">Download the certificate</a>' if certificate else ""
+    return _parent(
+        '<h1>Settings</h1><form method="post" action="/parent/settings" class="stack"><fieldset><legend>New channel videos</legend>'
+        f'{tick("review_new", s["review_new"], "Ask me before showing new videos")}</fieldset><fieldset><legend>Devices that are never filtered</legend>'
+        f'<label>IP addresses, one per line<textarea name="parent_ips" rows="3">{h(chr(10).join(s["parent_ips"]))}</textarea></label>'
+        f'<p class="dim">This device is {h(client)}. Reserve a fixed address for it in your router first.</p></fieldset><fieldset><legend>Strict mode</legend>'
+        f'{tick("strict", s["strict"], "Check every video ID in the player on the network")}'
+        f'<p class="dim">Every child device needs the certificate, or no videos will play.{download}</p></fieldset><button>Save settings</button></form>'
+        f'<h2>Phones and tablets</h2><p>Outside your home network, each device enters this family code once: <code>{h(s["family_code"] or "")}</code></p>'
+        '<p>To get the Android app, open this page on the phone and <a href="/MyVideos.apk">download My Videos</a>.</p>'
+        + _button("/parent/family-code", "Make a new code", "Every device outside your home must enter the new code. Continue?") +
+        '<h2>Change password</h2><form method="post" action="/parent/password" class="stack"><label>Current password<input type="password" name="old" required autocomplete="current-password"></label>'
+        '<label>New password (6 or more characters)<input type="password" name="new" required minlength="6" autocomplete="new-password"></label><button>Change password</button></form>',
+        "settings", notice, bad)

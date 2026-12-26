@@ -1,0 +1,27 @@
+[Unit]
+Description=My Videos: channel crawler
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=myvideos
+WorkingDirectory=/opt/myvideos
+Environment=MYVIDEOS_DATA=/var/lib/myvideos HOME=/var/lib/myvideos PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/myvideos/venv/bin/python -m myvideos crawler
+Restart=always
+RestartSec=2
+StateDirectory=myvideos
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

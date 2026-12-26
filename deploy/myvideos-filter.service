@@ -1,0 +1,27 @@
+[Unit]
+Description=My Videos: network filter
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=myvideos
+WorkingDirectory=/opt/myvideos
+Environment=MYVIDEOS_DATA=/var/lib/myvideos HOME=/var/lib/myvideos PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/myvideos/venv/bin/mitmdump --quiet --mode transparent --listen-port 8081 --set confdir=/var/lib/myvideos/mitmproxy --set stream_large_bodies=1m --set connection_strategy=lazy -s /opt/myvideos/myvideos/addon.py
+Restart=always
+RestartSec=2
+StateDirectory=myvideos
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

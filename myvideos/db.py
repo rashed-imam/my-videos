@@ -1,0 +1,351 @@
+"""Storage. One SQLite file shared by the web page, the crawler and the network filter."""
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import rules
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS channels (
+    url TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    max_items INTEGER NOT NULL DEFAULT 0,      -- 0 = every video
+    complete INTEGER NOT NULL DEFAULT 0,       -- 1 once the whole channel was read
+    next_check INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS videos (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    channel TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',           -- channels.url, or '' when a parent added it
+    short INTEGER NOT NULL DEFAULT 0,
+    duration INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'ok' CHECK (state IN ('ok', 'pending', 'hidden')),
+    problem INTEGER NOT NULL DEFAULT 0,        -- player error code; such videos are not shown
+    seq INTEGER NOT NULL,                      -- higher = newer
+    next_info INTEGER NOT NULL DEFAULT 0,      -- when to look up a missing title
+    published INTEGER NOT NULL DEFAULT 0,      -- when it appeared on YouTube; 0 = not known yet
+    next_details INTEGER NOT NULL DEFAULT 0,   -- when to look up a missing date or length
+    recommended INTEGER NOT NULL DEFAULT 0,    -- when a parent recommended it; 0 = not recommended
+    note TEXT NOT NULL DEFAULT '',             -- the parent's words beside a recommendation
+    cleared INTEGER NOT NULL DEFAULT 0         -- 1: shown although its title has a blocked word
+);
+CREATE TABLE IF NOT EXISTS watched (
+    day TEXT NOT NULL,
+    device TEXT NOT NULL,                      -- network address
+    video TEXT NOT NULL,                       -- '' unless parents turned the watch report on
+    seconds INTEGER NOT NULL,
+    last INTEGER NOT NULL,
+    PRIMARY KEY (day, device, video)
+);
+CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, device TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL,
+    coupon TEXT NOT NULL DEFAULT '');          -- set when a child says that a task is done
+CREATE TABLE IF NOT EXISTS coupons (
+    code TEXT PRIMARY KEY,
+    task TEXT NOT NULL,
+    minutes INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,           -- when; 0 = still open
+    device TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS videos_source ON videos (source);
+CREATE INDEX IF NOT EXISTS videos_seq ON videos (seq);
+"""
+
+NUMBER, TEXT = "INTEGER NOT NULL DEFAULT 0", "TEXT NOT NULL DEFAULT ''"
+ADDED_LATER = {"published": NUMBER, "next_details": NUMBER, "recommended": NUMBER, "note": TEXT, "cleared": NUMBER}
+KEEP_DAYS = 30  # of the watch report
+
+DEFAULTS = {
+    "hours": None,          # ["16:00", "19:00"], or None for always
+    "paused": False,        # parent switched videos off for now
+    "strict": False,        # check embedded players too (devices need the certificate)
+    "parent_ips": [],       # devices that are never filtered
+    "review_new": False,    # new channel videos wait for approval
+    "daily_limit": 0,       # minutes a day for each device; 0 = no limit
+    "bonus_until": 0,       # extra time given by a parent
+    "device_bonus": {},     # {address: until}, earned with coupons
+    "reminders": {"five": "5 minutes left", "one": "1 minute left", "break": ""},  # empty = off
+    "break_every": 30,      # minutes watched between two break reminders
+    "clips": {},            # {reminder: {"id", "type"}}: a parent's own recording, kept in clips/
+    "report": False,        # remember which videos were watched
+    "device_names": {},     # {address: name}
+    "blocked_words": [],    # titles with these are not shown
+    "message": None,        # {"id", "text", "until"}, shown on every open page
+    "family_code": None,    # devices outside the home network type it once
+    "password": None,
+    "secret": None,         # signs the parent's login cookie
+}
+
+
+@dataclass(frozen=True)
+class Video:
+    id: str
+    title: str
+    category: str
+    channel: str
+    short: bool
+    duration: int
+    published: int = 0
+    recommended: int = 0
+    note: str = ""
+
+
+class Store:
+    def __init__(self, path=None):
+        self.path = Path(path or Path(os.environ.get("MYVIDEOS_DATA", "data")) / "myvideos.db")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._library = (None, {}, {})
+        with self.read() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            db.execute("INSERT OR IGNORE INTO settings VALUES ('revision', '0')")
+            db.execute("BEGIN IMMEDIATE")  # the web page and the crawler may start together
+            existing = {r["name"] for r in db.execute("PRAGMA table_info(videos)")}
+            for column, kind in ADDED_LATER.items():
+                if column not in existing:
+                    db.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")
+            db.execute("COMMIT")
+
+    @contextmanager
+    def read(self):
+        db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=NORMAL")
+        try:
+            yield db
+        finally:
+            db.close()
+
+    @contextmanager
+    def write(self):
+        """A transaction. Raises the revision, which tells every process to reload."""
+        with self.read() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.execute("UPDATE settings SET value = value + 1 WHERE key = 'revision'")
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+
+    def revision(self):
+        with self.read() as db:
+            return db.execute("SELECT value FROM settings WHERE key = 'revision'").fetchone()[0]
+
+    # Settings ---------------------------------------------------------------
+
+    def settings(self):
+        with self.read() as db:
+            saved = {r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings")}
+        return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+
+    def save_settings(self, **values):
+        unknown = values.keys() - DEFAULTS.keys()
+        if unknown:
+            raise KeyError(f"Unknown settings: {unknown}")
+        with self.write() as db:
+            db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                           [(k, json.dumps(v)) for k, v in values.items()])
+
+    def set_password(self, password):
+        salt = secrets.token_bytes(16)
+        # A new secret also signs out every device
+        self.save_settings(password=f"{salt.hex()}${_hash(password, salt)}", secret=secrets.token_hex(32))
+
+    def new_family_code(self):
+        """Every device outside the home network has to enter the new code."""
+        self.save_settings(family_code=new_code(8))
+        return self.settings()["family_code"]
+
+    def check_password(self, password):
+        saved = self.settings()["password"]
+        if not saved:
+            return False
+        salt, digest = saved.split("$")
+        return hmac.compare_digest(_hash(password, bytes.fromhex(salt)), digest)
+
+    # Videos -----------------------------------------------------------------
+
+    def library(self):
+        """{id: Video} of everything children may watch, in the order it is shown.
+
+        Channels take turns, so the newest video of each comes first."""
+        with self._lock:
+            revision = self.revision()
+            if revision != self._library[0]:
+                with self.read() as db:
+                    rows = db.execute("""
+                        SELECT v.id, v.title, COALESCE(c.category, v.category) AS category, v.channel, v.short, v.duration,
+                               v.published, v.recommended, v.note, v.cleared, v.source
+                        FROM videos v LEFT JOIN channels c ON c.url = v.source
+                        WHERE v.state = 'ok' AND v.problem = 0
+                        ORDER BY ROW_NUMBER() OVER (PARTITION BY v.source, v.short ORDER BY v.seq DESC), v.seq DESC""").fetchall()
+                    # A parent's own choices are always shown: single videos they added, recommended or cleared
+                    words = self.settings()["blocked_words"]
+                    blocked = {r["id"]: word for r in rows if words and r["source"] and not r["recommended"] and not r["cleared"]
+                               and (word := rules.blocked_word(r["title"], words))}
+                    self._library = (revision, {
+                        r["id"]: Video(r["id"], r["title"] or "Video", r["category"], r["channel"], bool(r["short"]), r["duration"],
+                                       r["published"], r["recommended"], r["note"])
+                        for r in rows if r["id"] not in blocked}, blocked)
+            return self._library[1]
+
+    def blocked(self):
+        """{id: word} of videos kept away because of a word in the title."""
+        self.library()
+        return self._library[2]
+
+    def add_video(self, vid, short=False, title="", category="", channel="", recommend=False):
+        """A parent's own choice: always shown, even if it was hidden before."""
+        with self.write() as db:
+            db.execute("""
+                INSERT INTO videos (id, title, category, channel, short, seq, recommended) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET state = 'ok', source = '', problem = 0, category = excluded.category,
+                    title = CASE excluded.title WHEN '' THEN title ELSE excluded.title END,
+                    recommended = MAX(recommended, excluded.recommended)""",
+                       (vid, title, category, channel, short, next_seq(db), int(time.time()) if recommend else 0))
+
+    def set_state(self, ids, state):
+        """Hidden videos are remembered, so the crawler never adds them again."""
+        with self.write() as db:
+            db.executemany("UPDATE videos SET state = ?, problem = 0 WHERE id = ?", [(state, i) for i in ids])
+
+    def recommend(self, ids, on=True):
+        with self.write() as db:
+            db.executemany("UPDATE videos SET recommended = ?, note = '' WHERE id = ?", [(int(time.time()) if on else 0, i) for i in ids])
+
+    def set_note(self, vid, note):
+        with self.write() as db:
+            db.execute("UPDATE videos SET note = ? WHERE id = ? AND recommended > 0", (note, vid))
+
+    def clear_blocked(self, ids):
+        with self.write() as db:
+            db.executemany("UPDATE videos SET cleared = 1 WHERE id = ?", [(i,) for i in ids])
+
+    def report_problem(self, vid, code):
+        with self.write() as db:
+            db.execute("UPDATE videos SET problem = ? WHERE id = ? AND state = 'ok'", (code, vid))
+
+    # Watching and requests: written without raising the revision, as the library stays the same ---
+
+    def add_time(self, device, vid, seconds):
+        now = time.time()
+        with self.read() as db:
+            db.execute("""INSERT INTO watched VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, device, video)
+                          DO UPDATE SET seconds = seconds + excluded.seconds, last = excluded.last""", (day(now), device, vid, seconds, int(now)))
+            db.execute("DELETE FROM watched WHERE day < ?", (day(now - KEEP_DAYS * 86400),))
+
+    def used_today(self, device):
+        with self.read() as db:
+            return db.execute("SELECT COALESCE(SUM(seconds), 0) FROM watched WHERE day = ? AND device = ?", (day(), device)).fetchone()[0]
+
+    def forget_watched(self):
+        """Keep only today's total for each device, which the daily limit needs."""
+        with self.write() as db:
+            totals = db.execute("SELECT day, device, '', SUM(seconds), MAX(last) FROM watched WHERE day = ? GROUP BY device", (day(),)).fetchall()
+            db.execute("DELETE FROM watched")
+            db.executemany("INSERT INTO watched VALUES (?, ?, ?, ?, ?)", [tuple(r) for r in totals])
+
+    def ask(self, device, text, coupon=""):
+        """A child's request. False when too many are waiting."""
+        with self.read() as db:
+            mine, total, same = db.execute("SELECT COALESCE(SUM(device = ?), 0), COUNT(*), COALESCE(SUM(text = ?), 0) FROM requests", (device, text)).fetchone()
+            if not same and mine < 5 and total < 50:
+                db.execute("INSERT INTO requests (device, text, at, coupon) VALUES (?, ?, ?, ?)", (device, text, int(time.time()), coupon))
+            return bool(same) or (mine < 5 and total < 50)
+
+    def requests(self):
+        with self.read() as db:
+            return db.execute("SELECT * FROM requests ORDER BY id DESC").fetchall()
+
+    def close_request(self, number):
+        with self.read() as db:
+            db.execute("DELETE FROM requests WHERE id = ?", (number,))
+
+    # Coupons: a child does a task and earns time on one device ---
+
+    def add_coupon(self, task, minutes):
+        code = new_code(6)
+        with self.read() as db:
+            db.execute("INSERT INTO coupons (code, task, minutes, at) VALUES (?, ?, ?, ?)", (code, task, minutes, int(time.time())))
+        return code
+
+    def coupons(self, used=False):
+        with self.read() as db:
+            return db.execute(f"SELECT * FROM coupons WHERE used {'>' if used else '='} 0 ORDER BY used DESC, at DESC LIMIT 50").fetchall()
+
+    def remove_coupon(self, code):
+        with self.read() as db:
+            db.execute("DELETE FROM coupons WHERE code = ?", (code,))
+            db.execute("DELETE FROM requests WHERE coupon = ?", (code,))
+
+    def redeem(self, code, device):
+        """Minutes earned, or 0. A code works once, even when two devices send it together."""
+        now = int(time.time())
+        with self.write() as db:
+            row = db.execute("UPDATE coupons SET used = ?, device = ? WHERE code = ? AND used = 0 RETURNING minutes", (now, device, code)).fetchone()
+            if not row:
+                return 0
+            db.execute("DELETE FROM requests WHERE coupon = ?", (code,))
+            saved = db.execute("SELECT value FROM settings WHERE key = 'device_bonus'").fetchone()
+            bonus = {k: v for k, v in (json.loads(saved[0]) if saved else {}).items() if v > now}
+            everyone = db.execute("SELECT value FROM settings WHERE key = 'bonus_until'").fetchone()
+            start = max(now, bonus.get(device, 0), json.loads(everyone[0]) if everyone else 0)
+            bonus[device] = start + row["minutes"] * 60
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('device_bonus', ?)", (json.dumps(bonus),))
+            return row["minutes"]
+
+    # Channels ---------------------------------------------------------------
+
+    def save_channel(self, url, category="", max_items=0):
+        with self.write() as db:
+            db.execute("""
+                INSERT INTO channels (url, category, max_items) VALUES (?, ?, ?)
+                ON CONFLICT (url) DO UPDATE SET category = excluded.category, next_check = 0, failures = 0,
+                    complete = CASE WHEN max_items = excluded.max_items THEN complete ELSE 0 END,
+                    max_items = excluded.max_items""", (url, category, max_items))
+
+    def remove_channel(self, url):
+        with self.write() as db:
+            db.execute("DELETE FROM channels WHERE url = ?", (url,))
+            db.execute("DELETE FROM videos WHERE source = ?", (url,))
+
+    def backup(self):
+        """Keep one safe copy; replaced in a single step."""
+        target, temp = self.path.with_suffix(".backup.db"), self.path.with_suffix(".tmp")
+        temp.unlink(missing_ok=True)
+        with self.read() as db:
+            db.execute("VACUUM INTO ?", (str(temp),))
+        os.replace(temp, target)
+
+
+def day(when=None):
+    return time.strftime("%Y-%m-%d", time.localtime(when))
+
+
+def new_code(length):
+    return "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(length))  # nothing that looks alike
+
+
+def next_seq(db):
+    return db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM videos").fetchone()[0]
+
+
+def _hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1).hex()

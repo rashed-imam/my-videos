@@ -1,0 +1,8 @@
+[Unit]
+Description=My Videos: update yt-dlp, which must keep up with YouTube
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/myvideos/venv/bin/pip install --quiet --upgrade yt-dlp

@@ -1,0 +1,16 @@
+# Private: the Android signing key, databases and recordings
+*.jks
+*.db
+*.db-*
+data/
+clips/
+restore/
+# Lists from version 1
+/videos.txt
+/channels.txt
+/crawler_state.json
+# Made by tools
+__pycache__/
+.playwright-mcp/
+.github/modernize/
+graphify-out/

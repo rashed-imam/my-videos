@@ -1,0 +1,569 @@
+"""Run with: python3 -m unittest discover tests"""
+import contextlib
+import http.client
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+from urllib.parse import urlencode
+
+from myvideos import crawler, pages, rules, web, youtube
+from myvideos.__main__ import import_files
+from myvideos.db import DEFAULTS, Store
+
+A, B, C = "aqz-KE-bpKQ", "jNQXAC9IVRw", "bbbbbbbbbbb"
+CHANNEL = "https://www.youtube.com/@one"
+
+
+def entry(vid, **more):
+    return {"id": vid, "title": f"T {vid}", "duration": 65, "playlist_channel": "One", **more}
+
+
+PARENT_PAGES = ("/parent", "/parent/add", "/parent/channels", "/parent/videos", "/parent/videos?show=blocked", "/parent/videos?show=picked",
+                "/parent/time", "/parent/rewards", "/parent/report", "/parent/words", "/parent/settings")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.store = Store(self.folder / "data" / "myvideos.db")
+
+    def channel(self, url=CHANNEL):
+        with self.store.read() as db:
+            return db.execute("SELECT * FROM channels WHERE url = ?", (url,)).fetchone()
+
+
+class LinkTest(unittest.TestCase):
+    def test_links(self):
+        video = lambda i, short=False: youtube.Link("video", i, short)
+        channel = lambda path: youtube.Link("channel", "https://www.youtube.com/" + path)
+        for text, expected in {
+            f"https://www.youtube.com/watch?v={A}&t=5": video(A), f"youtu.be/{A}?si=x": video(A), A: video(A),
+            f"https://m.youtube.com/watch?app=x&v={A}": video(A), f"https://youtube.com/shorts/{A}?feature=share": video(A, True),
+            f"https://www.youtube.com/live/{A}": video(A), "@SomeOne": channel("@someone"),
+            "https://www.youtube.com/@SomeOne/videos": channel("@someone"), "youtube.com/channel/UCabc": channel("channel/UCabc"),
+            "https://www.youtube.com/@%E0%A6%95": channel("@\u0995"), "https://evil.com/watch?v=" + A: None, "": None, "hello there": None,
+            "https://www.youtube.com/": None, "https://www.youtube.com/watch?v=short": None, "https://www.youtube.com/playlist?list=PL1": None,
+            "http://[bad": None, "https://youtube.com.evil.com/watch?v=" + A: None,
+        }.items():
+            self.assertEqual(youtube.parse_link(text), expected, text)
+
+
+class RulesTest(unittest.TestCase):
+    def allowed(self, url, body="", client="192.168.0.9", now=None, **settings):
+        host, _, rest = url.partition("/")
+        return rules.may_request(host, "/" + rest, lambda: body, {**DEFAULTS, **settings}, client, {A}, now)
+
+    def test_requests(self):
+        y = "www.youtube.com/"
+        for url in (f"{y}watch?v={A}", f"{y}embed/{A}?x=1", f"youtu.be/{A}?si=x", f"{y}s/player/x.js", "example.com/", "scontent.xx.fbcdn.net/a.jpg"):
+            self.assertTrue(self.allowed(url), url)
+        for url in (y, f"{y}watch?v={B}", f"{y}watch?v={A}&v={B}", f"{y}watch", f"{y}shorts/{B}", f"youtu.be/{B}", f"{y}results?search_query=x",
+                    f"YOUTUBE.com./watch?v={B}", "video.xx.fbcdn.net/a", "video-sin6-1.xx.fbcdn.net/a", "video.fdac1-1.fna.fbcdn.net/a"):
+            self.assertFalse(self.allowed(url), url)
+            self.assertTrue(self.allowed(url, parent_ips=["192.168.0.9"]), url)
+
+    def test_player_calls(self):
+        url = "youtubei.googleapis.com/youtubei/v1/player"
+        self.assertTrue(self.allowed(url, json.dumps({"videoId": A})))
+        for body in (json.dumps({"videoId": B}), "\x0a\x00", "[]", "", json.dumps({"videoId": [A]})):
+            self.assertFalse(self.allowed(url, body), body)
+
+    def test_connections(self):
+        def passes(host, **settings):
+            return rules.passes_untouched(host, {**DEFAULTS, **settings}, "::ffff:10.0.0.2")
+        for host in ("www.youtube-nocookie.com", "r1.googlevideo.com", "example.com", None, "notyoutube.com", "www.facebook.com"):
+            self.assertTrue(passes(host), host)
+        for host in ("www.youtube.com", "WWW.YouTube.com.", "youtubei.googleapis.com", "youtu.be", "video.xx.fbcdn.net", "www.youtubekids.com"):
+            self.assertFalse(passes(host), host)
+            self.assertTrue(passes(host, parent_ips=["10.0.0.2"]), host)
+        self.assertFalse(passes("www.youtube-nocookie.com", strict=True))
+        self.assertFalse(passes("r1.googlevideo.com", paused=True))
+        self.assertTrue(passes("example.com", paused=True))
+
+    def test_hours(self):
+        def is_open(hours, time):
+            return rules.is_open({**DEFAULTS, "hours": hours}, datetime(2026, 1, 1, *time))
+        self.assertTrue(is_open(["16:00", "19:00"], (16, 0)))
+        self.assertFalse(is_open(["16:00", "19:00"], (19, 0)))
+        self.assertTrue(is_open(["20:00", "01:30"], (1, 29)))
+        self.assertFalse(is_open(["20:00", "01:30"], (12, 0)))
+        self.assertTrue(is_open(None, (3, 0)))
+
+
+class CrawlerTest(Base):
+    def crawl(self, videos=(), shorts=(), url=CHANNEL):
+        self.calls = []
+
+        def list_tab(_, tab, limit=0):
+            self.calls.append((tab, limit))
+            result = videos if tab == "videos" else shorts
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return crawler.check_channel(self.store, self.channel(url), list_tab)
+
+    def test_life_of_a_channel(self):
+        self.store.save_channel(CHANNEL, "Fun")
+        self.assertEqual(self.crawl([entry(B), entry(A), entry(C, live_status="is_upcoming")], [entry("sssssssssss")]), 3)
+        self.assertEqual(self.calls, [("videos", 0), ("shorts", 0)])
+        library = self.store.library()
+        self.assertEqual([v.id for v in library.values() if not v.short], [B, A])  # newest first
+        self.assertEqual((library[A].category, library[A].channel, library[A].duration), ("Fun", "One", 65))
+        # A finished stream appears on top; a removed video stays away
+        self.store.set_state([A], "hidden")
+        self.assertEqual(self.crawl([entry(C), entry(B), entry(A)]), 1)
+        self.assertEqual(self.calls[0], ("videos", crawler.RECENT))
+        self.assertEqual([v.id for v in self.store.library().values() if not v.short], [C, B])
+        # Changing the category changes every video; a parent's own video outlives the channel
+        self.store.save_channel(CHANNEL, "New")
+        self.assertEqual(self.store.library()[B].category, "New")
+        self.store.add_video(B)
+        self.store.remove_channel(CHANNEL)
+        self.assertEqual(list(self.store.library()), [B])
+
+    def test_review(self):
+        self.store.save_channel(CHANNEL)
+        self.store.save_settings(review_new=True)
+        self.crawl([entry(A)])
+        self.crawl([entry(B), entry(A)])
+        self.assertEqual(list(self.store.library()), [A])
+        self.store.set_state([B], "ok")
+        self.assertEqual(list(self.store.library()), [B, A])
+
+    def test_failures(self):
+        self.store.save_channel(CHANNEL)
+        self.crawl(youtube.YouTubeError("offline"), [entry(A)])
+        row = self.channel()
+        self.assertEqual((row["failures"], row["complete"], row["error"]), (1, 0, "offline"))
+        self.assertIn(A, self.store.library())  # what could be read is kept
+        self.crawl([entry(B)], [])
+        self.assertEqual((self.channel()["failures"], self.channel()["complete"], self.channel()["error"]), (0, 1, ""))
+        self.store.save_channel("https://www.youtube.com/@typo")
+        self.crawl(url="https://www.youtube.com/@typo")
+        self.assertIn("No videos found", self.channel("https://www.youtube.com/@typo")["error"])
+
+    def test_long_absence_reads_everything(self):
+        self.store.save_channel(CHANNEL)
+        self.crawl([entry(A)])
+        self.crawl([entry(f"{n:011d}") for n in range(crawler.RECENT)])
+        self.assertIn(("videos", 0), self.calls)
+
+    def test_removed_while_reading(self):
+        self.store.save_channel(CHANNEL)
+
+        def list_tab(*_):
+            self.store.remove_channel(CHANNEL)
+            return [entry(A)]
+        self.assertEqual(crawler.check_channel(self.store, self.channel(), list_tab), 0)
+        self.assertEqual(self.store.library(), {})
+
+    def test_titles(self):
+        for vid in (A, B, C):
+            self.store.add_video(vid)
+
+        def info(vid):
+            if vid == B:
+                raise youtube.YouTubeError("private")
+            if vid == C:
+                raise OSError("offline")
+            return "Title", "Channel"
+        with self.assertLogs("crawler"):
+            crawler.fill_titles(self.store, info)
+        self.assertEqual({i: v.title for i, v in self.store.library().items()}, {A: "Title", C: "Video"})
+
+    def test_channels_take_turns(self):
+        for n in (1, 2):
+            url = f"https://www.youtube.com/@c{n}"
+            self.store.save_channel(url)
+            self.crawl([entry(f"{n}{m}aaaaaaaaa") for m in (2, 1)], url=url)
+        self.assertEqual([i[:2] for i in self.store.library()], ["22", "12", "21", "11"])
+
+
+class DetailsTest(Base):
+    def test_dates(self):
+        self.store.save_channel(CHANNEL)
+        crawler.check_channel(self.store, self.channel(), lambda _, tab, limit=0: [entry(A)] if tab == "videos" else [])
+        # The date arrives later and is then kept; the video does not count as new
+        for stamp in (1000, 2000):
+            added = crawler.check_channel(self.store, self.channel(), lambda _, tab, limit=0: [entry(A, timestamp=stamp)] if tab == "videos" else [])
+            self.assertEqual(added, 0)
+        self.assertEqual(self.store.library()[A].published, 1000)
+
+    def test_lookup(self):
+        self.store.add_video(A, short=True)
+        self.store.add_video(B, recommend=True)
+        asked = []
+
+        def details(vid):
+            asked.append(vid)
+            if vid == B:
+                raise youtube.YouTubeError("Sign in to confirm")
+            return 24, 1000
+        with self.assertLogs("crawler"):
+            self.assertEqual([crawler.fill_details(self.store, details) for _ in range(3)], [True, True, False])
+        library = self.store.library()
+        self.assertEqual(asked, [B, A])  # recommended first, and a failure is not repeated at once
+        self.assertIn(B, library)  # a failed lookup never hides a video
+        self.assertEqual((library[A].duration, library[A].published), (24, 1000))
+
+    def test_ago(self):
+        with mock.patch("myvideos.pages.time.time", return_value=100 * 86400):
+            for passed, text in {5: "Just now", 60: "1 minute ago", 7200: "2 hours ago", 86400: "1 day ago", 15 * 86400: "2 weeks ago"}.items():
+                self.assertEqual(pages.ago(100 * 86400 - passed), text)
+        self.assertEqual(pages.ago(0), "")
+
+    def test_database_from_2_0(self):
+        path = self.folder / "old.db"
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.executescript(f"""CREATE TABLE videos (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', short INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL DEFAULT 'ok', problem INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, next_info INTEGER NOT NULL DEFAULT 0);
+                INSERT INTO videos (id, title, seq) VALUES ('{A}', 'Old', 1);""")
+            db.execute("ALTER TABLE videos ADD COLUMN published INTEGER NOT NULL DEFAULT 0")  # halfway to 2.1
+        for _ in range(2):
+            video = Store(path).library()[A]
+        self.assertEqual((video.title, video.published, video.note), ("Old", 0, ""))
+
+
+class ImportTest(Base):
+    def test_version_1_files(self):
+        (self.folder / "videos.txt").write_text(f"# note\nhttps://youtu.be/{A} | Mine | Music\nhttps://www.youtube.com/shorts/{B}\n"
+                                                f"https://youtu.be/{C} | From crawler | Fun | One\n", encoding="utf-8")
+        (self.folder / "channels.txt").write_text("https://www.youtube.com/@One | Fun | 200\nnonsense\n", encoding="utf-8")
+        (self.folder / "crawler_state.json").write_text(json.dumps({"https://www.youtube.com/@One": {"ids": [C, "ddddddddddd"], "limit": 200}}))
+        with mock.patch("myvideos.__main__.Store", return_value=self.store), mock.patch("builtins.print"):
+            import_files(self.folder)
+        library = self.store.library()
+        self.assertEqual((library[A].title, library[B].short, C in library), ("Mine", True, False))
+        self.assertEqual(self.channel()["max_items"], 200)
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT state FROM videos WHERE id = 'ddddddddddd'").fetchone()[0], "hidden")
+
+
+class WebTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.store.add_video(A, title="<b>Bunny</b>", category='Car"toons')
+        self.store.add_video(B, short=True, title="Zoo")
+        self.store.set_password("secret1")
+        self.server = web.make_server(self.store, 0, "127.0.0.1")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.cookie = ""
+
+    def ask(self, method, path, form=None, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        self.addCleanup(connection.close)
+        body = urlencode(form, doseq=True) if form is not None else None
+        connection.request(method, path, body, {"Cookie": self.cookie, **{k.replace("_", "-"): v for k, v in headers.items()}})
+        reply = connection.getresponse()
+        reply.text = reply.read().decode()
+        return reply
+
+    def sign_in(self):
+        reply = self.ask("POST", "/parent/login", {"password": "secret1"})
+        self.assertEqual(reply.status, 303)
+        self.cookie = reply.headers["Set-Cookie"].split(";")[0]
+
+    def test_children_pages(self):
+        home = self.ask("GET", "/")
+        self.assertIn("&lt;b&gt;Bunny", home.text)
+        self.assertNotIn("<b>Bunny", home.text)
+        self.assertIn(f"/embed/{A}?", self.ask("GET", f"/watch/{A}").text)
+        self.assertIn('class="stage"', self.ask("GET", f"/watch/{B}").text)
+        for path in (f"/watch/{C}", "/watch/../x", "/nothing", "/static/../db.py", "/parent/nothing"):
+            self.assertIn(self.ask("GET", path).status, (200, 404), path)
+            self.assertNotIn("iframe", self.ask("GET", path).text)
+        self.assertEqual(self.ask("GET", "/cards?q=bunny").text.count("<a "), 1)
+        self.assertEqual(self.ask("GET", "/cards?q=nothing").text, "")
+        self.assertEqual(self.ask("GET", "/cards?from=-1&c=%00").status, 200)
+        self.assertEqual(self.ask("GET", f"/cards?ids={A},{C},x").text.count("<a "), 1)
+        self.assertEqual(self.ask("GET", "/", Host="a b<").status, 400)
+        self.assertEqual(self.ask("HEAD", "/").text, "")
+
+    def test_video_time(self):
+        self.store.save_settings(paused=True)
+        for path in ("/", f"/watch/{A}", "/you"):
+            self.assertIn("Video time is over", self.ask("GET", path).text)
+        self.assertEqual(json.loads(self.ask("GET", "/status").text), {"open": False})
+        self.store.save_settings(parent_ips=["127.0.0.1"])
+        self.assertIn("iframe", self.ask("GET", f"/watch/{A}").text)
+
+    def test_problem_report(self):
+        self.ask("POST", "/report", {"id": A, "code": 153})  # could be our own page's fault: keep the video
+        self.assertIn(A, self.store.library())
+        with self.assertLogs("web"):
+            self.ask("POST", "/report", {"id": A, "code": 150})
+        self.assertNotIn(A, self.store.library())
+
+    def test_parent_needs_password(self):
+        for path in (*PARENT_PAGES, "/parent/pulse"):
+            self.assertIn('name="password"', self.ask("GET", path).text)
+        self.ask("POST", "/parent/pause", {"paused": 1})
+        self.assertFalse(self.store.settings()["paused"])
+        self.cookie = "parent=9999999999." + "0" * 64
+        self.assertIn('name="password"', self.ask("GET", "/parent").text)
+        for _ in range(5):
+            self.assertEqual(self.ask("POST", "/parent/login", {"password": "guess"}).status, 403)
+        self.assertEqual(self.ask("POST", "/parent/login", {"password": "secret1"}).status, 429)
+
+    def test_parent_actions(self):
+        self.sign_in()
+        self.assertEqual(self.ask("POST", "/parent/pause", {"paused": 1}, Origin="http://evil.com").status, 403)
+        self.assertFalse(self.store.settings()["paused"])
+        reply = self.ask("POST", "/parent/add", {"links": f"https://youtu.be/{C}\n@One\nhttps://x.com", "category": "Fun", "max_items": 50})
+        self.assertIn("1+video+and+1+channel", reply.headers["Location"])
+        self.assertIn("bad=", reply.headers["Location"])
+        self.assertIn(C, self.store.library())
+        self.assertEqual(self.channel()["max_items"], 50)
+        self.ask("POST", "/parent/videos", {"id": [A, C], "do": "hide", "show": "ok"})
+        self.assertEqual(list(self.store.library()), [B])
+        self.assertIn("Bunny", self.ask("GET", "/parent/videos?show=hidden&q=BUNNY").text)
+        self.ask("POST", "/parent/channel", {"url": CHANNEL, "do": "remove"})
+        self.assertIsNone(self.channel())
+        good = {"limit": "on", "start": "16:00", "end": "19:30", "daily_limit": 60}
+        for wrong in ({"end": "25:00"}, {"end": "16:00"}):
+            self.assertIn("bad=", self.ask("POST", "/parent/time", {**good, **wrong}).headers["Location"])
+        self.assertIn("bad=", self.ask("POST", "/parent/settings", {"parent_ips": "abc"}).headers["Location"])
+        self.ask("POST", "/parent/time", good)
+        self.ask("POST", "/parent/words", {"words": "bad", "do": "save"})
+        self.ask("POST", "/parent/settings", {"parent_ips": "192.168.0.5\n"})  # leaves the other forms' settings alone
+        self.assertEqual((self.store.settings()["daily_limit"], self.store.settings()["blocked_words"]), (60, ["bad"]))
+        settings = self.store.settings()
+        self.assertEqual((settings["hours"], settings["parent_ips"]), (["16:00", "19:30"], ["192.168.0.5"]))
+        for path in PARENT_PAGES:
+            self.assertEqual(self.ask("GET", path).status, 200)
+        self.ask("POST", "/parent/password", {"old": "secret1", "new": "secret2"})
+        self.assertIn('name="password"', self.ask("GET", "/parent").text)  # signed out everywhere
+
+    def test_recommend(self):
+        self.store.add_video(C, short=True, title="Second")
+        self.assertEqual(json.loads(self.ask("GET", "/status").text), {"open": True, "picks": [], "say": []})
+        self.ask("POST", "/parent/videos", {"pick": A})  # not signed in
+        self.assertFalse(self.store.library()[A].recommended)
+        self.sign_in()
+        reply = self.ask("POST", "/parent/videos", {"id": [C], "do": "pick", "show": "ok", "q": "sec", "page": 2})
+        self.assertIn("q=sec&page=2", reply.headers["Location"])
+        self.ask("POST", "/parent/videos", {"pick": A, "show": "ok"})
+        self.assertEqual({p["id"] for p in json.loads(self.ask("GET", "/status").text)["picks"]}, {A, C})
+        self.assertEqual(set(self.store.library()), {A, B, C})  # recommending never removes anything
+        self.assertIn("Recommended for you", self.ask("GET", "/").text)
+        self.store.recommend([A, B], False)
+        self.store.recommend([B])
+        self.assertEqual(next(iter(pages.shorts(self.store.library()))).short, True)
+        self.assertIn("Zoo", self.ask("GET", "/parent/videos?show=picked").text)
+        self.ask("POST", "/parent/videos", {"unpick": B, "show": "picked"})
+        self.assertFalse(self.store.library()[B].recommended)
+        self.ask("POST", "/parent/videos", {"id": [B], "do": "nonsense"})
+        self.assertIn(B, self.store.library())
+        self.ask("POST", "/parent/add", {"links": "jjjjjjjjjjj", "recommend": "on"})
+        self.assertTrue(self.store.library()["jjjjjjjjjjj"].recommended)
+
+    def test_behind_https(self):
+        page = self.ask("GET", f"/watch/{A}", X_Forwarded_Proto="https", Host="videos.example.com").text
+        self.assertIn("origin=https%3A%2F%2Fvideos.example.com", page)
+        reply = self.ask("POST", "/parent/login", {"password": "secret1"}, X_Forwarded_Proto="https")
+        self.assertIn("Secure", reply.headers["Set-Cookie"])
+        self.store.save_settings(paused=True, parent_ips=["10.9.9.9"])
+        self.assertTrue(json.loads(self.ask("GET", "/status", X_Forwarded_For="1.1.1.1, 10.9.9.9").text)["open"])
+        self.assertFalse(json.loads(self.ask("GET", "/status", X_Forwarded_For="10.9.9.9, 10.1.1.1").text)["open"])
+        with mock.patch("myvideos.web.LOCAL", ()):  # as if the request came from another computer
+            self.assertFalse(json.loads(self.ask("GET", "/status", X_Forwarded_For="10.9.9.9").text)["open"])
+
+    def test_daily_limit(self):
+        self.store.save_settings(daily_limit=1)
+        clock = [1000.0]
+        with mock.patch("myvideos.web.time.monotonic", lambda: clock[0]):
+            revision = self.store.revision()
+            for passed in (0, 20, 0, 0, 3000, 20):  # duplicates and a long pause add nothing
+                clock[0] += passed
+                self.ask("POST", "/watched", {"id": A, "seconds": 9999})
+            self.assertEqual(self.store.used_today("127.0.0.1"), 40)
+            self.assertEqual(self.store.revision(), revision)
+            self.assertEqual(json.loads(self.ask("GET", "/status").text)["left"], 20)
+            clock[0] += 20
+            self.ask("POST", "/watched", {"id": A})
+            self.ask("POST", "/watched", {"id": "unknown"})
+            page = self.ask("GET", f"/watch/{A}")
+            self.assertEqual(page.status, 200)
+            self.assertIn("You have watched your 1 min", page.text)
+            self.assertEqual(self.ask("GET", "/cards").text, "")
+            # The child asks, the parent gives time, and it does not use up the limit
+            self.ask("POST", "/ask", {"text": "More time, please"})
+            self.sign_in()
+            self.assertIn("Give 15 min", self.ask("GET", "/parent").text)
+            self.ask("POST", "/parent/bonus", {"minutes": 15, "request": self.store.requests()[0]["id"]})
+            self.assertEqual(self.store.requests(), [])
+            self.assertIn("iframe", self.ask("GET", f"/watch/{A}").text)
+            clock[0] += 20
+            self.ask("POST", "/watched", {"id": A})
+            self.assertEqual(self.store.used_today("127.0.0.1"), 60)
+        self.ask("POST", "/parent/pause", {"paused": 1})
+        self.assertFalse(rules.is_open(self.store.settings()))  # a pause ends extra time
+        with self.store.read() as db:
+            self.assertEqual([r["video"] for r in db.execute("SELECT DISTINCT video FROM watched")], [""])  # the report is off
+
+    def test_report(self):
+        self.sign_in()
+        self.ask("POST", "/parent/report", {"on": 1})
+        self.store.add_time("127.0.0.1", A, 300)
+        self.store.add_time("127.0.0.1", B, 60)
+        self.ask("POST", "/parent/device", {"device": "127.0.0.1", "name": "<i>Tablet"})
+        page = self.ask("GET", "/parent/report").text
+        self.assertIn("&lt;b&gt;Bunny", page)
+        self.assertIn("&lt;i&gt;Tablet", page)
+        self.assertNotIn(" style=", page)  # the security policy would ignore it
+        self.ask("POST", "/parent/report", {"on": 0})
+        self.assertNotIn("Bunny", self.ask("GET", "/parent/report").text)
+        self.assertEqual(self.store.used_today("127.0.0.1"), 360)  # the limit still knows
+
+    def test_blocked_words(self):
+        self.store.save_channel(CHANNEL)
+        titles = {C: "\u09b6\u09bf\u0995\u09cd\u09b7\u09be\u09b0\u09cd\u09a5\u09c0\u0995\u09c7 \u09a7/\u09b0\u09cd\u09b7/\u09a3", "ddddddddddd": "\u09a7\u09be\u09b0\u09a3 \u0995\u09b0\u09be", "eeeeeeeeeee": "Good skills"}
+        with self.assertLogs("crawler", "INFO"):
+            crawler.check_channel(self.store, self.channel(), lambda _, tab, limit=0: [entry(i, title=t) for i, t in titles.items()] if tab == "videos" else [])
+        self.sign_in()
+        words = "\u09a7\u09b0\u09cd\u09b7\u09a3\nkill\nBunny"
+        self.assertIn("would block 1 videos", self.ask("POST", "/parent/words", {"words": words, "do": "try"}).text)
+        self.assertIn(C, self.store.library())
+        self.ask("POST", "/parent/words", {"words": words, "do": "save"})
+        self.assertEqual(set(self.store.library()), {A, B, "ddddddddddd", "eeeeeeeeeee"})  # the parent's own Bunny stays
+        self.assertNotIn("iframe", self.ask("GET", f"/watch/{C}").text)
+        self.assertIn(C, self.ask("GET", "/parent/videos?show=blocked").text)
+        self.assertNotIn(C, self.ask("GET", "/parent/videos").text)
+        self.ask("POST", "/parent/videos", {"id": C, "do": "clear", "show": "blocked"})
+        self.assertIn(C, self.store.library())
+
+    def test_requests_and_messages(self):
+        for n in range(7):
+            self.ask("POST", "/ask", {"text": f"<b>wish{n}"})
+        self.assertEqual(len(self.store.requests()), 5)
+        self.assertEqual(json.loads(self.ask("POST", "/ask", {"text": " "}).text), {"sent": False})
+        self.ask("POST", "/parent/message", {"text": "no"})  # not signed in
+        self.assertIsNone(self.store.settings()["message"])
+        self.sign_in()
+        self.assertIn("&lt;b&gt;wish0", self.ask("GET", "/parent").text)
+        self.ask("POST", "/parent/message", {"text": "Dinner <time>"})
+        self.assertIn("Dinner &lt;time&gt;", self.ask("GET", "/parent").text)
+        self.store.save_settings(paused=True)
+        self.assertEqual(json.loads(self.ask("GET", "/status").text)["message"]["text"], "Dinner <time>")
+        self.store.save_settings(paused=False)
+        self.store.recommend([A])
+        self.ask("POST", "/parent/note", {"id": A, "note": "<u>Together"})
+        self.assertIn("&lt;u&gt;Together", self.ask("GET", "/").text)
+
+    def left(self):
+        return json.loads(self.ask("GET", "/status").text).get("left")
+
+    def test_coupons(self):
+        self.store.save_settings(daily_limit=30)
+        self.store.add_time("127.0.0.1", "", 1800)
+        self.assertIn("watched your 30 min", self.ask("GET", "/").text)
+        self.sign_in()
+        self.ask("POST", "/parent/coupon", {"task": "Read <10> pages", "minutes": 15})
+        code = self.store.coupons()[0]["code"]
+        closed = self.ask("GET", "/").text
+        self.assertIn("Read &lt;10&gt; pages", closed)
+        self.assertNotIn(code, closed)
+        self.store.save_settings(paused=True)
+        self.assertIn("error", self.ask("POST", "/redeem", {"code": code}).text)
+        self.store.save_settings(paused=False)
+        self.assertEqual(json.loads(self.ask("POST", "/redeem", {"code": f" {code[:3].lower()} {code[3:]}"}).text), {"minutes": 15})
+        self.assertIn("error", self.ask("POST", "/redeem", {"code": code}).text)  # works once
+        self.assertAlmostEqual(self.left(), 900, delta=3)
+        settings = self.store.settings()
+        self.assertFalse(rules.is_open({**settings, "hours": ["03:00", "03:01"]}, client="10.0.0.9", now=datetime(2026, 1, 1)))
+        self.assertTrue(rules.is_open({**settings, "hours": ["03:00", "03:01"]}, client="::ffff:127.0.0.1", now=datetime(2026, 1, 1)))
+        # "I did it" and the parent's approval add to what is left
+        self.ask("POST", "/parent/coupon", {"task": "Tidy", "minutes": 5})
+        self.ask("POST", "/ask", {"task": self.store.coupons()[0]["at"]})
+        request = self.store.requests()[0]
+        self.assertEqual(request["text"], "I did it: Tidy")
+        self.assertIn("Approve", self.ask("GET", "/parent").text)
+        self.ask("POST", "/parent/coupon", {"approve": request["coupon"], "device": request["device"]})
+        self.assertAlmostEqual(self.left(), 1200, delta=3)
+        self.assertEqual((self.store.requests(), len(self.store.coupons(used=True))), ([], 2))
+        for _ in range(5):
+            self.ask("POST", "/redeem", {"code": "WRONG1"})
+        self.assertIn("Too many", self.ask("POST", "/redeem", {"code": "WRONG1"}).text)
+
+    def test_reminders(self):
+        def said():
+            return [r["key"].split()[0] for r in json.loads(self.ask("GET", "/status").text)["say"]]
+        self.sign_in()
+        self.store.save_settings(daily_limit=60)
+        for used, expected in ((3000, []), (320, ["five"]), (240, ["five", "one"])):
+            self.store.add_time("127.0.0.1", "", used)
+            self.assertEqual(said(), expected)
+        self.ask("POST", "/parent/reminders", {"five": "", "one": "Last <minute>", "break": "Stretch!", "break_every": 25})
+        self.assertEqual(said(), ["break", "one"])
+        self.assertIn("Last &lt;minute&gt;", self.ask("GET", "/parent/time").text)
+        self.store.save_settings(bonus_until=9999999999)
+        self.assertEqual(said(), ["break"])
+
+    def test_clip(self):
+        def send(kind, body=b"0123456789", name="one", cookie=None):
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+            self.addCleanup(connection.close)
+            connection.request("POST", f"/parent/clip?for={name}", body, {"Content-Type": kind, "Cookie": self.cookie if cookie is None else cookie})
+            return connection.getresponse().status
+        self.sign_in()
+        self.assertEqual([send("text/html"), send("audio/mp4", name="../x"), send("audio/mp4", cookie=""), send("audio/mp4", b"")], [400, 400, 403, 413])
+        self.assertEqual(self.ask("GET", "/clip/one").status, 404)
+        self.assertEqual(send("video/mp4;codecs=x"), 200)
+        reply = self.ask("GET", "/clip/one", Range="bytes=2-4")
+        self.assertEqual((reply.status, reply.text, reply.headers["Content-Range"], reply.headers["Content-Type"]), (206, "234", "bytes 2-4/10", "video/mp4"))
+        self.assertEqual(self.ask("GET", "/clip/one", Range="bytes=50-").status, 416)
+        self.assertEqual(self.ask("GET", "/clip/../myvideos.db").status, 404)
+        self.ask("POST", "/parent/reminders", {"drop": "one"})
+        self.assertEqual(self.ask("GET", "/clip/one").status, 404)
+
+    def test_family_code(self):
+        code = self.store.settings()["family_code"]
+        outside = {"X_Forwarded_For": "8.8.8.8", "X_Forwarded_Proto": "https"}
+        self.assertIn("Family code", self.ask("GET", "/", **outside).text)
+        for path in ("/", f"/watch/{A}", "/cards", "/status", "/you", "/shorts", "/clip/one", "/certificate"):
+            page = self.ask("GET", path, **outside).text
+            self.assertNotIn("Bunny", page, path)
+            self.assertNotIn(A, page, path)
+        self.assertEqual(self.ask("GET", "/health", **outside).text, '{"ok": true}')
+        for path in ("/watched", "/report", "/ask", "/redeem"):
+            self.assertEqual(self.ask("POST", path, {"id": A, "code": 150, "text": "x"}, **outside).status, 403)
+        self.assertIn(A, self.store.library())
+        self.assertEqual(self.ask("POST", "/enter", {"code": "WRONG"}, **outside).status, 403)
+        names = set()
+        for _ in range(2):  # two devices of one home are told apart
+            reply = self.ask("POST", "/enter", {"code": f"{code[:4].lower()} {code[4:]}"}, **outside)
+            self.assertIn("Secure", reply.headers["Set-Cookie"])
+            self.cookie = reply.headers["Set-Cookie"].split(";")[0]
+            self.assertIn("Bunny", self.ask("GET", "/", **outside).text)
+            self.ask("POST", "/ask", {"text": f"wish {len(names)}"}, **outside)
+            names = {r["device"] for r in self.store.requests()}
+        self.assertEqual(len(names), 2)
+        self.cookie = self.cookie[:-1] + ("0" if self.cookie[-1] != "0" else "1")
+        self.assertNotIn("Bunny", self.ask("GET", "/", **outside).text)
+        with mock.patch("myvideos.web.ONLINE", True):  # on a server no address is trusted
+            self.cookie = ""
+            self.assertNotIn("Bunny", self.ask("GET", "/").text)
+        for _ in range(5):
+            self.ask("POST", "/enter", {"code": "WRONG"}, **outside)
+        self.assertEqual(self.ask("POST", "/enter", {"code": code}, **outside).status, 429)
+
+    def test_home_addresses(self):
+        for address, home in {"192.168.0.5": True, "10.1.1.1": True, "127.0.0.1": True, "100.100.1.1": True, "fd00::1": True, "8.8.8.8": False, "2001:4860::1": False, "x": False}.items():
+            self.assertEqual(web.at_home(address), home, address)
+
+    def test_large_body(self):
+        self.assertEqual(self.ask("POST", "/parent/login", {"password": "x" * 300_000}).status, 413)
+
+
+if __name__ == "__main__":
+    unittest.main()
