@@ -211,7 +211,7 @@ def you(library, tasks=()):
 
 
 SAY = {"early": "Not yet: finish the task first, then tell us.", "paused": "Videos are paused now. Your minutes are safe for later.",
-       "hours": "It is not video time now. Your minutes are safe for later.", "free": "You can watch without using your minutes now. Keep them for later!"}
+       "hours": "Video time is over, or almost over. Your minutes are safe for later.", "free": "You can watch without using your minutes now. Keep them for later!"}
 
 
 def tasks_page(tasks, stars, earned, say, library):

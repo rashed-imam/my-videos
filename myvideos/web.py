@@ -243,13 +243,17 @@ class Handler(BaseHTTPRequestHandler):
         extra = max(0, int(rules.extra_until(self.settings, self.viewer) - now.timestamp()))
         ends = []
         if mine["hours"]:
-            hour, minute = map(int, mine["hours"][1].split(":"))
-            usual = self.usual(mine)
-            ends.append((hour * 3600 + minute * 60 - now.hour * 3600 - now.minute * 60 - now.second) % 86400 if usual else 0)
+            ends.append(self.until_closing(mine, now) if self.usual(mine) else 0)
         if mine["daily_limit"]:  # extra time comes on top, because it is not counted
             ends.append(max(0, mine["daily_limit"] * 60 - self.store.used_today(self.viewer)) + extra)
         left = max(min(ends), extra) if ends else None
         return left is None or left > 0, left
+
+    @staticmethod
+    def until_closing(mine, now):
+        """Seconds until video hours end, also when they pass midnight."""
+        hour, minute = map(int, mine["hours"][1].split(":"))
+        return (hour * 3600 + minute * 60 - now.hour * 3600 - now.minute * 60 - now.second) % 86400
 
     @staticmethod
     def usual(mine):
@@ -548,8 +552,10 @@ class Handler(BaseHTTPRequestHandler):
                 say = "hours"
             elif not (mine["hours"] or mine["daily_limit"]):
                 say = "free"
-            elif self.store.use_earned(self.viewer):
+            elif self.store.use_earned(self.viewer, time.time() + self.until_closing(mine, datetime.now()) if mine["hours"] else None):
                 return self.redirect("/")
+            elif mine["hours"] and self.store.earned(self.viewer):  # nothing fits before closing time
+                say = "hours"
         elif not self.store.move_task(pages.number(field("id")), self.viewer, "started" if do == "start" else "sent", " ".join(field("answer").split())[:300]):
             say = "early"
         self.redirect("/tasks" + (f"?say={say}" if say else ""))

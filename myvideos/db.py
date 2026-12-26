@@ -424,13 +424,17 @@ class Store:
             return row["minutes"]
 
     @staticmethod
-    def _extra(db, device, minutes):
-        """Extra time for one device, after any it still has."""
+    def _extra_start(db, device):
+        """(when new extra time for a device would begin, the extra time that devices have now)"""
         now = int(time.time())
         saved = db.execute("SELECT value FROM settings WHERE key = 'device_bonus'").fetchone()
         bonus = {k: v for k, v in (json.loads(saved[0]) if saved else {}).items() if v > now}
         everyone = db.execute("SELECT value FROM settings WHERE key = 'bonus_until'").fetchone()
-        start = max(now, bonus.get(device, 0), json.loads(everyone[0]) if everyone else 0)
+        return max(now, bonus.get(device, 0), json.loads(everyone[0]) if everyone else 0), bonus
+
+    def _extra(self, db, device, minutes):
+        """Extra time for one device, after any it still has."""
+        start, bonus = self._extra_start(db, device)
         bonus[device] = start + minutes * 60
         db.execute("INSERT OR REPLACE INTO settings VALUES ('device_bonus', ?)", (json.dumps(bonus),))
 
@@ -504,13 +508,18 @@ class Store:
         with self.read() as db:
             return db.execute("SELECT COALESCE(SUM(minutes), 0) FROM done WHERE device = ? AND state = 'done'", (device,)).fetchone()[0]
 
-    def use_earned(self, device):
+    def use_earned(self, device, closing=None):
+        """Starts the earned minutes that fit before closing time (None = no closing time); the others stay for later."""
         with self.write() as db:
-            minutes = sum(r[0] for r in db.execute("SELECT minutes FROM done WHERE device = ? AND state = 'done'", (device,)))
-            if minutes:
-                db.execute("UPDATE done SET minutes = 0 WHERE device = ? AND state = 'done'", (device,))
-                self._extra(db, device, minutes)
-            return minutes
+            room = 10 ** 6 if closing is None else max(0, int(closing - self._extra_start(db, device)[0]) // 60)
+            used = 0
+            for row in db.execute("SELECT id, minutes FROM done WHERE device = ? AND state = 'done' AND minutes > 0 ORDER BY id", (device,)).fetchall():
+                part = min(row["minutes"], room - used)
+                db.execute("UPDATE done SET minutes = minutes - ? WHERE id = ?", (part, row["id"]))
+                used += part
+            if used:
+                self._extra(db, device, used)
+            return used
 
     # Channels ---------------------------------------------------------------
 

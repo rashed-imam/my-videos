@@ -74,7 +74,7 @@ On the parent page, open **Tasks**. Tick some of the 24 ideas or write your own,
 
 - **How it is measured:** the child taps **I did it**, tells you in a few words how it went, or runs a timer that the server checks. Every task then waits for you on **Home**.
 - **You answer** with **Well done** and your own words, or **Not yet** and what is missing. The child sees it within about 20 seconds, on any page.
-- **Reward:** each confirmed task is a star, and stars grow a garden with one bed for each skill. Tasks can also earn extra minutes, which children start themselves, within video hours.
+- **Reward:** each confirmed task is a star, and stars grow a garden with one bed for each skill. Tasks can also earn extra minutes, which children start themselves. They never run past the end of video hours; what does not fit is kept for later.
 - **Worship and kindness** come without minutes in the ideas: in a [2016 study](https://www.eva.mpg.de/documents/Wiley-Blackwell/Ulber_Extrinsic_ChildDev_2016_2327864.pdf), prizes made young children share less, and praise did not.
 
 The timer cannot see what the child does meanwhile, and "I did it" is a matter of trust: talk about it together. Stars belong to a device, so a new family code starts new gardens outside your home.

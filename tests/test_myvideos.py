@@ -861,6 +861,29 @@ class WebTest(Base):
         for idea in tasks.IDEAS:
             self.assertTrue(idea[1] in tasks.SKILLS and idea[2] in tasks.HOW and idea[5] in tasks.REPEAT and (idea[2] == "timer") == (idea[3] > 0), idea)
 
+    def test_earned_minutes_stop_at_closing_time(self):
+        me, now = "127.0.0.1", int(time.time())
+        def earn(*minutes):
+            with self.store.write() as db:
+                db.execute("DELETE FROM done")
+                db.execute("DELETE FROM settings WHERE key = 'device_bonus'")
+                db.executemany("INSERT INTO done (task, device, period, state, at, minutes) VALUES (?, ?, '', 'done', 0, ?)", [(n, me, m) for n, m in enumerate(minutes)])
+        ends = lambda: self.store.settings()["device_bonus"].get(me, 0)
+        earn(15, 60)
+        self.assertEqual(self.store.use_earned(me, now + 20 * 60 + 30), 20)
+        self.assertLessEqual(ends(), now + 20 * 60 + 30)
+        self.assertEqual(self.store.earned(me), 55)
+        self.assertEqual(self.store.use_earned(me, now + 20 * 60 + 30), 0)  # pressing again does not go past it
+        self.assertEqual((self.store.earned(me), self.store.use_earned(me)), (55, 55))
+        # The same through the page, with a closing time that may lie past midnight
+        earn(120)
+        opens, closes = datetime.now() - timedelta(hours=1), datetime.now() + timedelta(minutes=10)
+        self.store.save_settings(hours=[opens.strftime("%H:%M"), closes.strftime("%H:%M")], daily_limit=30)
+        self.assertEqual(self.ask("POST", "/task", {"do": "use"}).headers["Location"], "/")
+        self.assertLessEqual(ends(), closes.timestamp())
+        self.assertGreaterEqual(self.store.earned(me), 110)
+        self.assertEqual(self.ask("POST", "/task", {"do": "use"}).headers["Location"], "/tasks?say=hours")
+
     def test_sample_video(self):
         self.sign_in()
         self.ask("POST", "/parent/reminders", {"sample": "break"})
