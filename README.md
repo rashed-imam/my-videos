@@ -148,3 +148,7 @@ python3 -m unittest discover tests
 To build the Android app, see `android/build.sh`. It makes a signing key the first time: keep that file safe and out of git, because updates of the app need the same key.
 
 Found a security problem? Please do not open a public issue; use **Security > Report a vulnerability** on GitHub.
+
+## Licence
+
+[MIT](LICENSE)
