@@ -6,6 +6,7 @@ from urllib.parse import quote, urlencode
 
 from . import __version__
 from .rules import device_rule, for_device
+from .tasks import HOW, IDEAS, PRAISE, REPEAT, SKILLS, plant
 
 NOCOOKIE = "https://www.youtube-nocookie.com"
 PAGE_SIZE, UP_NEXT = 40, 20
@@ -19,6 +20,7 @@ ICONS = {
     "like": '<path d="M2 10h4v11H2Zm6 11V10l5-8c1.700 0 2.500 1.200 2.200 2.700L14.300 9H20c1.300 0 2.200 1.200 1.900 2.400l-2 8A2 2 0 0 1 18 21Z"/>',
     "save": '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 4v5.500l4.500 2.700-1 1.700L11 12.600V6Z"/>',
     "star": '<path d="m12 2 3 6.500 7 .900-5.200 4.900 1.400 7L12 17.800 5.800 21.300l1.400-7L2 9.400l7-.900Z"/>',
+    "tasks": '<path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm5.500 13.500 7.500-7.500-1.500-1.500-6 6-3-3L6 12Z"/>',
     "play": '<path d="M7 4v16l13-8Z"/>',
     "up": '<path d="m12 7-8 8 1.500 1.500L12 10l6.500 6.500L20 15Z"/>',
     "down": '<path d="m12 17 8-8-1.500-1.500L12 14 5.500 7.500 4 9Z"/>',
@@ -52,7 +54,7 @@ def _document(title, body, page, scripts="app.js"):
 
 def layout(body, page="", library=None, title="My Videos"):
     first_short = next((v.id for v in shorts(library or {})), None)
-    links = [("home", "/", "Home"), ("shorts", f"/watch/{first_short}" if first_short else "/shorts", "Shorts"), ("you", "/you", "You")]
+    links = [("home", "/", "Home"), ("shorts", f"/watch/{first_short}" if first_short else "/shorts", "Shorts"), ("tasks", "/tasks", "Tasks"), ("you", "/you", "You")]
     if library is not None and not first_short:
         del links[1]  # also for a device whose Shorts are off
     nav = "".join(f'<a href="{url}"{" aria-current=page" if page == name else ""}>{icon(name)}{text}</a>' for name, url, text in links)
@@ -73,7 +75,7 @@ def closed(settings, limit_reached=False, tasks=(), library=None):
         text = "A parent has paused videos for now."
     else:
         text = f"Videos are open from {clock_time(settings['hours'][0])} to {clock_time(settings['hours'][1])}."
-    return layout(message("Video time is over", text, link=False) + earn(tasks) + ask_box("Ask for more time", "More time, please"), "closed", library)
+    return layout(message("Video time is over", text, link=False) + '<p class="message go-tasks"><a href="/tasks">See your tasks</a></p>' + earn(tasks) + ask_box("Ask for more time", "More time, please"), "closed", library)
 
 
 def earn(tasks):
@@ -208,6 +210,48 @@ def you(library, tasks=()):
                   + '<p><a class="dim app-settings" href="/app-settings" hidden>App settings</a></p>', "you", library)
 
 
+SAY = {"early": "Not yet: finish the task first, then tell us.", "paused": "Videos are paused now. Your minutes are safe for later.",
+       "hours": "It is not video time now. Your minutes are safe for later.", "free": "You can watch without using your minutes now. Keep them for later!"}
+
+
+def tasks_page(tasks, stars, earned, say, library):
+    """The child's own page of tasks, stars and a garden that grows with them."""
+    def act(t, do, label, inside=""):
+        return f'<form method="post" action="/task"><input type="hidden" name="id" value="{t["id"]}"><input type="hidden" name="do" value="{do}">{inside}<button>{label}</button></form>'
+
+    def card(t):
+        state, left = t["state"], (t["at"] or 0) + t["amount"] * 60 - time.time()
+        if state == "done":
+            below = f'<p class="note">{h(t["note"])}</p>'
+        elif state == "sent":
+            below = '<p class="dim">Sent. A parent will look at it.</p>'
+        elif t["how"] == "tell":
+            below = act(t, "send", "Tell", '<textarea name="answer" rows="2" maxlength="300" required aria-label="Your answer" placeholder="Write a few words"></textarea>')
+        elif t["how"] == "timer" and state != "started":
+            below = act(t, "start", f'Start {t["amount"]} min')
+        elif t["how"] == "timer":
+            below = f'<p class="timer" data-left="{max(0, int(left) + 1)}" role="timer">{spoken(max(0, left))} left</p>' + act(t, "send", "I did it")
+        else:
+            below = act(t, "send", "I did it")
+        if state == "again":
+            below = f'<p class="note">{h(t["note"])}</p>' + below
+        picture, name, _, _ = SKILLS[t["skill"]]
+        mark = f'<span class="mark" aria-label="Done">{icon("star")}</span>' if state == "done" else ""
+        return (f'<li class="{h(t["skill"])}{" finished" if state == "done" else ""}"><span class="picture" aria-hidden="true">{picture}</span><div><b>{h(t["title"])}</b>'
+                f'<span class="dim">{name}{DOT}{REPEAT[t["repeat"]]}{DOT}{_worth(t["minutes"])}</span>{below}</div>{mark}</li>')
+
+    ready = sum(t["state"] == "done" for t in tasks)
+    top = (f'<p>{ready} of {len(tasks)} done</p><progress max="{len(tasks)}" value="{ready}"></progress>' if tasks else "<p>No tasks yet. Ask a parent for one!</p>")
+    use = (f'<form method="post" action="/task" class="use"><input type="hidden" name="do" value="use"><b>You earned {earned} minutes</b><button>Use them now</button></form>' if earned else "")
+    note = f'<p class="note" role="status">{SAY[say]}</p>' if say in SAY else ""
+    _, _, words, source = list(SKILLS.values())[int(time.time() // 86400) % len(SKILLS)]
+    beds = "".join(f'<li><span class="picture" aria-hidden="true">{plant(stars.get(key, 0))}</span><b>{name}</b><span class="dim">{n} star{"" if n == 1 else "s"}</span></li>'
+                   for key, (_, name, _, _) in SKILLS.items() for n in [stars.get(key, 0)])
+    return layout(f'<div class="task-page"><section class="salam"><h1>Assalamu alaikum!</h1>{top}</section>{note}{use}'
+                  f'<ul class="cards">{"".join(map(card, sorted(tasks, key=lambda t: t["state"] == "done")))}</ul>'
+                  f'<blockquote><p>{words}</p><cite>{source}</cite></blockquote><h2>My garden</h2><ul class="garden">{beds}</ul></div>', "tasks", library, "Tasks")
+
+
 def player(v, origin, options=""):
     # The sandbox stops the player from opening youtube.com
     return (f'<iframe title="Video player" data-id="{v.id}" src="{NOCOOKIE}/embed/{v.id}?rel=0&amp;playsinline=1&amp;autoplay=1'
@@ -252,7 +296,7 @@ def _shorts(v, library, origin):
 # Parent pages ---------------------------------------------------------------
 
 def _parent(body, tab="", notice="", bad=False):
-    tabs = [("", "Home"), ("videos", "Videos"), ("channels", "Channels"), ("devices", "Devices"), ("time", "Time"), ("rewards", "Rewards"), ("report", "Report"), ("settings", "Settings")]
+    tabs = [("", "Home"), ("videos", "Videos"), ("channels", "Channels"), ("devices", "Devices"), ("tasks", "Tasks"), ("time", "Time"), ("report", "Report"), ("settings", "Settings")]
     nav = "".join(f'<a href="/parent{"/" + t if t else ""}"{" aria-current=page" if t == tab else ""}>{name}</a>' for t, name in tabs)
     note = f'<p class="notice{" bad" if bad else ""}" role="status">{h(notice)}</p>' if notice else ""
     return _document("Parent page", (
@@ -287,7 +331,59 @@ def _device_row(d, limit):
 MESSAGES = ("Dinner time!", "Time to pray", "Homework first", "Come here, please", "Bedtime soon")
 
 
-def parent_home(data, s, devices, requests, notice, bad):
+def _sent(rows, names, here):
+    """Tasks that children say are done, with a parent's answer ready to send."""
+    return "".join(
+        f'<li><div><b>{SKILLS[r["skill"]][0]} {h(r["title"])}</b><span class="dim">{h(names.get(r["device"]) or r["device"])}{DOT}{ago(r["at"])}{DOT}{_worth(r["worth"])}</span>'
+        + (f'<p class="note">{h(r["answer"])}</p>' if r["answer"] else "") + '</div>'
+        f'<form method="post" action="/parent/tasks" class="wide judge"><input type="hidden" name="judge" value="{r["id"]}"><input type="hidden" name="from" value="{here}">'
+        f'<input name="note" maxlength="150" aria-label="What you say" value="{h(PRAISE[r["skill"]])}"><button name="good" value="1">Well done</button></form>'
+        f'<details><summary>Not yet</summary><form method="post" action="/parent/tasks" class="judge"><input type="hidden" name="judge" value="{r["id"]}"><input type="hidden" name="from" value="{here}">'
+        '<input name="note" maxlength="150" aria-label="What is still missing" placeholder="What is still missing?"><button>Try again</button></form></details></li>' for r in rows)
+
+
+def _worth(minutes):
+    return "a star" + (f" and {minutes} min" if minutes else "")
+
+
+def parent_tasks(tasks, sent, stars, week, devices, notice, bad):
+    def measured(t):
+        return f"timer {t['amount']} min" if t["how"] == "timer" else "in their words" if t["how"] == "tell" else "tap when done"
+
+    names = {d["device"]: d["name"] for d in devices}
+    who = '<label>For<select name="device"><option value="">Every device</option>' + "".join(f'<option value="{h(d["device"])}">{h(d["name"])}</option>' for d in devices) + "</select></label>"
+    waiting = _sent(sent, names, "tasks")
+    grown = "".join(
+        f'<li><div><b>{h(names.get(device) or device)}</b><span class="dim">{sum(week.get(device, {}).values())} done in the last 7 days{DOT}{sum(mine.values())} in all</span></div>'
+        f'<span class="wide skills">{"".join(f"<span>{SKILLS[skill][0]} {SKILLS[skill][1]} <b>{mine.get(skill, 0)}</b></span>" for skill in SKILLS)}</span></li>' for device, mine in stars.items())
+    rows = "".join(
+        f'<li><div><b>{SKILLS[t["skill"]][0]} {h(t["title"])}</b><span class="dim">{h(names.get(t["device"], t["device"]) or "Every device")}{DOT}{REPEAT[t["repeat"]]}{DOT}'
+        f'{measured(t)}{DOT}{_worth(t["minutes"])}</span></div>'
+        f'{_button("/parent/tasks", "Remove", "Remove this task?", remove=t["id"])}</li>' for t in tasks)
+    ideas = "".join(
+        f'<fieldset><legend>{picture} {name}</legend>' + "".join(
+            f'<label class="check"><input type="checkbox" name="idea" value="{n}"><span>{h(i[0])} <span class="dim">{REPEAT[i[5]]}{f", {i[3]} min timer" if i[3] else ""}, {_worth(i[4])}</span></span></label>'
+            for n, i in enumerate(IDEAS) if i[1] == skill) + "</fieldset>" for skill, (picture, name, _, _) in SKILLS.items())
+
+    def pick(name, label, options):
+        return f'<label>{label}<select name="{name}">' + "".join(f'<option value="{value}">{text}</option>' for value, text in options) + "</select></label>"
+
+    return _parent(
+        '<h1>Tasks</h1><p>Small steps towards good character. Children see their tasks in the app, do them, and tell you. You confirm with a few words of your own, and they get a star.</p>'
+        + (f'<h2>Waiting for you</h2><ul class="list">{waiting}</ul>' if waiting else "")
+        + (f'<h2>How they grow</h2><ul class="list">{grown}</ul>' if grown else "")
+        + f'<h2>Tasks now</h2>{f"<ul class=list>{rows}</ul>" if rows else "<p class=dim>None yet. Two or three small ones are a good start.</p>"}'
+        f'<h2>Add ideas</h2><form method="post" action="/parent/tasks" class="stack"><input type="hidden" name="ideas" value="1">{ideas}{who}<button>Add the ticked ones</button></form>'
+        '<p class="dim">Worship and kindness earn a star and your thanks, not video minutes, so that children do them for their own sake. You can still give minutes in a task of your own.</p>'
+        '<h2>Write your own</h2><form method="post" action="/parent/tasks" class="stack"><label>Task<input name="title" maxlength="100" required autocomplete="off" placeholder="Visit grandmother. What did you talk about?"></label>'
+        + pick("skill", "It grows", [(key, f"{picture} {name}") for key, (picture, name, _, _) in SKILLS.items()]) + pick("how", "How it is measured", HOW.items())
+        + '<label class="timer-only">Minutes on the timer<input type="number" name="amount" min="1" max="120" value="10"></label>'
+        + pick("minutes", "Extra video minutes", [(0, "None, a star only"), *((n, f"{n} min") for n in (5, 10, 15, 20, 30, 45, 60))]) + pick("repeat", "How often", REPEAT.items())
+        + who + '<button>Add</button></form><p class="dim">Children start their earned minutes themselves, within video hours. Minutes only matter with a daily limit.</p>'
+        '<p><a href="/parent/rewards">Paper coupons</a> with a code still work too.</p>', "tasks", notice, bad)
+
+
+def parent_home(data, s, devices, requests, sent, notice, bad):
     now = time.time()
     extra = s["bonus_until"] > now
     if s["paused"]:
@@ -310,6 +406,7 @@ def parent_home(data, s, devices, requests, notice, bad):
            _button("/parent/bonus", "Give 15 min", style="", minutes=15, request=r["id"]) if r["text"] == "More time, please" else
            f'<a href="https://www.youtube.com/results?{h(urlencode({"search_query": r["text"]}))}" target="_blank" rel="noopener noreferrer">Find on YouTube</a>')
         + _button("/parent/request", "Done", id=r["id"]) + "</li>" for r in requests)
+    asked = _sent(sent, s["device_names"], "home") + asked
     asked = f'<h2>Your children ask</h2><ul class="list">{asked}</ul>' if asked else ""
 
     todo = [(data["pending"], "waiting for your approval", "/parent/videos?show=pending"), (data["blocked"], "blocked by a word in the title", "/parent/videos?show=blocked"),
@@ -456,7 +553,9 @@ def _reminders(s):
         player = (f'<{kind} controls preload="metadata" src="/parent/clip/{name}?v={clip["id"]}"></{kind}><button class="plain" name="drop" value="{name}">Remove recording</button>'
                   if clip else "")
         return (f'<fieldset><legend>{title}</legend>{extra}<label>Message (empty = off)<input name="{name}" maxlength="100" value="{h(s["reminders"].get(name, ""))}"></label>'
-                f'{player}<label class="file">{"Replace the recording" if clip else "Add your own voice or video"}<input type="file" accept="audio/*,video/*" data-for="{name}"></label></fieldset>')
+                f'{player}<div class="inline wrap">'
+                + (f'<button class="plain" name="now" value="{name}">Show it now</button>' if clip else f'<button class="plain" name="sample" value="{name}">Try the sample video</button>')
+                + f'</div><label class="file">{"Replace the recording" if clip else "Add your own voice or video"}<input type="file" accept="audio/*,video/*" data-for="{name}"></label></fieldset>')
 
     every = (f'<label>After every ... minutes of watching<input type="number" name="break_every" min="5" max="240" value="{s["break_every"]}" required></label>')
     return ('<h2>Reminders</h2><p>A reminder stops the video and stays until the child taps OK. Record yourself on this phone and choose the file: '
@@ -474,12 +573,12 @@ def parent_rewards(open_ones, used, names, notice, bad):
     done = "".join(f'<li><div><b>{h(c["task"])}</b><span class="dim">+{c["minutes"]} min{DOT}{h(names.get(c["device"]) or c["device"])}{DOT}{ago(c["used"])}</span></div></li>' for c in used)
     minutes = "".join(f'<option{" selected" if m == 15 else ""}>{m}</option>' for m in (5, 10, 15, 20, 30, 45, 60))
     return _parent(
-        '<h1>Rewards</h1><p>Give a task and its minutes. Your children see the task, not the code. Once it is done, tell them the code or write it on paper. '
+        '<h1>Paper coupons</h1><p>Give a task and its minutes. Your children see the task, not the code. Once it is done, tell them the code or write it on paper. '
         'They can also tap <b>I did it</b>, and you approve it on Home.</p>'
         f'<form method="post" action="/parent/coupon" class="stack"><label>Task<input name="task" maxlength="80" required autocomplete="off"></label><div class="inline wrap">{ideas}</div>'
         f'<label>Extra minutes<select name="minutes">{minutes}</select></label><button>Make a coupon</button></form>'
         f'<h2>Open</h2>{f"<ul class=list>{rows}</ul>" if rows else "<p class=dim>No coupons yet.</p>"}<p class="dim">Each code works once. Its minutes start when it is used, on that device only, even after the daily limit or outside video hours.</p>'
-        + (f'<h2>Earned</h2><ul class="list">{done}</ul>' if done else ""), "rewards", notice, bad)
+        + (f'<h2>Earned</h2><ul class="list">{done}</ul>' if done else ""), "tasks", notice, bad)
 
 
 def _bars(days):

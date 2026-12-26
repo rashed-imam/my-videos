@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import rules
+from .tasks import period
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -62,6 +63,29 @@ CREATE TABLE IF NOT EXISTS coupons (
     at INTEGER NOT NULL,
     used INTEGER NOT NULL DEFAULT 0,           -- when; 0 = still open
     device TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    skill TEXT NOT NULL,                       -- these three: see tasks.py
+    how TEXT NOT NULL,
+    repeat TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,         -- minutes of the timer
+    minutes INTEGER NOT NULL DEFAULT 0,        -- extra video minutes it earns, besides a star
+    device TEXT NOT NULL DEFAULT '',           -- '' = every device
+    gone INTEGER NOT NULL DEFAULT 0            -- 1: removed; its stars stay
+);
+CREATE TABLE IF NOT EXISTS done (
+    id INTEGER PRIMARY KEY,
+    task INTEGER NOT NULL,
+    device TEXT NOT NULL,
+    period TEXT NOT NULL,                      -- the day or week it counts for
+    state TEXT NOT NULL CHECK (state IN ('started', 'sent', 'done', 'again')),
+    at INTEGER NOT NULL,                       -- when this state began
+    answer TEXT NOT NULL DEFAULT '',           -- the child's words
+    note TEXT NOT NULL DEFAULT '',             -- the parent's words
+    minutes INTEGER NOT NULL DEFAULT 0,        -- earned and not used yet
+    UNIQUE (task, device, period)
 );
 CREATE INDEX IF NOT EXISTS videos_source ON videos (source);
 CREATE INDEX IF NOT EXISTS videos_seq ON videos (seq);
@@ -396,13 +420,97 @@ class Store:
             if not row:
                 return 0
             db.execute("DELETE FROM requests WHERE coupon = ?", (code,))
-            saved = db.execute("SELECT value FROM settings WHERE key = 'device_bonus'").fetchone()
-            bonus = {k: v for k, v in (json.loads(saved[0]) if saved else {}).items() if v > now}
-            everyone = db.execute("SELECT value FROM settings WHERE key = 'bonus_until'").fetchone()
-            start = max(now, bonus.get(device, 0), json.loads(everyone[0]) if everyone else 0)
-            bonus[device] = start + row["minutes"] * 60
-            db.execute("INSERT OR REPLACE INTO settings VALUES ('device_bonus', ?)", (json.dumps(bonus),))
+            self._extra(db, device, row["minutes"])
             return row["minutes"]
+
+    @staticmethod
+    def _extra(db, device, minutes):
+        """Extra time for one device, after any it still has."""
+        now = int(time.time())
+        saved = db.execute("SELECT value FROM settings WHERE key = 'device_bonus'").fetchone()
+        bonus = {k: v for k, v in (json.loads(saved[0]) if saved else {}).items() if v > now}
+        everyone = db.execute("SELECT value FROM settings WHERE key = 'bonus_until'").fetchone()
+        start = max(now, bonus.get(device, 0), json.loads(everyone[0]) if everyone else 0)
+        bonus[device] = start + minutes * 60
+        db.execute("INSERT OR REPLACE INTO settings VALUES ('device_bonus', ?)", (json.dumps(bonus),))
+
+    # Tasks: a parent sets them, a child does them, a parent confirms ---
+
+    def add_tasks(self, rows):
+        """rows: (title, skill, how, amount, minutes, repeat, device). One that is already there is not added twice."""
+        with self.read() as db:
+            for row in rows:
+                if not db.execute("SELECT 1 FROM tasks WHERE gone = 0 AND title = ? AND device = ?", (row[0], row[6])).fetchone():
+                    db.execute("INSERT INTO tasks (title, skill, how, amount, minutes, repeat, device) VALUES (?, ?, ?, ?, ?, ?, ?)", row)
+
+    def remove_task(self, number):
+        with self.read() as db:
+            db.execute("UPDATE tasks SET gone = 1 WHERE id = ?", (number,))
+            db.execute("DELETE FROM done WHERE task = ? AND state != 'done'", (number,))
+
+    def tasks(self, device=None):
+        """All tasks, or those of one device with how far it is in this day or week."""
+        with self.read() as db:
+            if device is None:
+                return db.execute("SELECT * FROM tasks WHERE gone = 0 ORDER BY device, id").fetchall()
+            return db.execute("""SELECT t.*, d.state, d.at, d.answer, d.note FROM tasks t LEFT JOIN done d ON d.task = t.id AND d.device = :device
+                                 AND d.period = CASE t.repeat WHEN 'daily' THEN :day WHEN 'weekly' THEN :week ELSE '' END
+                                 WHERE t.gone = 0 AND t.device IN ('', :device) ORDER BY t.id""",
+                              {"device": device, "day": period("daily"), "week": period("weekly")}).fetchall()
+
+    def move_task(self, number, device, state, answer=""):
+        """The child starts the timer or says that it is done. False when that is not possible now."""
+        now = int(time.time())
+        task = next((t for t in self.tasks(device) if t["id"] == number), None)
+        if not task or task["state"] in ("sent", "done"):
+            return False
+        if state == "sent" and (task["how"] == "tell" and not answer
+                                or task["how"] == "timer" and (task["state"] != "started" or now - task["at"] < task["amount"] * 60)):
+            return False
+        if state == "started" and task["state"] == "started":
+            return True  # a second tap does not start the timer again
+        with self.read() as db:
+            db.execute("""INSERT INTO done (task, device, period, state, at, answer) VALUES (?, ?, ?, ?, ?, ?)
+                          ON CONFLICT (task, device, period) DO UPDATE SET state = excluded.state, at = excluded.at, answer = excluded.answer
+                          WHERE state IN ('started', 'again')""", (number, device, period(task["repeat"]), state, now, answer))
+        return True
+
+    def sent_tasks(self):
+        """What waits for a parent."""
+        with self.read() as db:
+            return db.execute("SELECT d.*, t.title, t.skill, t.minutes AS worth FROM done d JOIN tasks t ON t.id = d.task WHERE d.state = 'sent' ORDER BY d.at DESC").fetchall()
+
+    def judge_task(self, number, good, note):
+        with self.read() as db:
+            return db.execute("""UPDATE done SET state = ?, at = ?, note = ?, minutes = CASE WHEN ? THEN (SELECT minutes FROM tasks WHERE id = task) ELSE 0 END
+                                 WHERE id = ? AND state = 'sent'""", ("done" if good else "again", int(time.time()), note, good, number)).rowcount == 1
+
+    def praise(self, device):
+        """The parent's newest answer of the last day, or None."""
+        with self.read() as db:
+            return db.execute("""SELECT d.*, t.title FROM done d JOIN tasks t ON t.id = d.task WHERE d.device = ? AND d.state IN ('done', 'again') AND d.at > ?
+                                 ORDER BY d.at DESC, d.id DESC LIMIT 1""", (device, int(time.time()) - 86400)).fetchone()
+
+    def stars(self, since=0):
+        """{device: {skill: tasks done}}"""
+        found = {}
+        with self.read() as db:
+            for r in db.execute("SELECT d.device, t.skill, COUNT(*) AS n FROM done d JOIN tasks t ON t.id = d.task WHERE d.state = 'done' AND d.at >= ? GROUP BY 1, 2", (since,)):
+                found.setdefault(r["device"], {})[r["skill"]] = r["n"]
+        return found
+
+    def earned(self, device):
+        """Minutes that were earned with tasks and not used yet."""
+        with self.read() as db:
+            return db.execute("SELECT COALESCE(SUM(minutes), 0) FROM done WHERE device = ? AND state = 'done'", (device,)).fetchone()[0]
+
+    def use_earned(self, device):
+        with self.write() as db:
+            minutes = sum(r[0] for r in db.execute("SELECT minutes FROM done WHERE device = ? AND state = 'done'", (device,)))
+            if minutes:
+                db.execute("UPDATE done SET minutes = 0 WHERE device = ? AND state = 'done'", (device,))
+                self._extra(db, device, minutes)
+            return minutes
 
     # Channels ---------------------------------------------------------------
 

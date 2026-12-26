@@ -105,6 +105,19 @@ function speak(text) {
   } catch { /* silent */ }
 }
 
+// Tasks with a timer: the server measures too, this only shows it
+$$(".timer").forEach((box) => {
+  const end = Date.now() + box.dataset.left * 1000, button = $("button", box.nextElementSibling);
+  let over = Number(box.dataset.left) === 0;
+  const tick = () => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    box.textContent = left ? clock(left) : "Time is up. Well done!";
+    button.disabled = left > 0;
+    if (!left && !over) { over = true; speak("Time is up. Well done!"); }
+  };
+  tick(); setInterval(tick, 500);
+});
+
 // A parent's message stops the video and waits for OK
 let stopVideo = () => {};
 async function tell({ text, clip, video }, done) {
@@ -157,8 +170,14 @@ function remind(due) {
 async function checkTime() {
   if (document.hidden || page === "gate") return;
   try {
-    const { open, picks, message, say } = await (await fetch("/status")).json();
+    const { open, picks, message, say, praise } = await (await fetch("/status")).json();
     if (message && !(Number(read("message")) >= message.id)) tell(message, () => write("message", message.id));
+    if (praise && !(Number(read("praised")) >= praise.at)) {
+      write("praised", praise.at);
+      if (page === "tasks" && !$(".task-page textarea:focus")) return location.replace("/tasks");
+      banner(praise.good ? `\u2b50 ${praise.note}` : praise.note, praise.title + (praise.minutes ? ` \u00b7 ${praise.minutes} more minutes` : ""), "/tasks");
+    }
+    if (page === "tasks") return;
     if (open === (page === "closed")) location.replace(page === "closed" ? location.href : "/");
     else if (open) { announce(picks); remind(say); }
   } catch { /* offline for a moment */ }

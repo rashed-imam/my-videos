@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import pages, rules
+from . import pages, rules, tasks
 from .db import DEFAULTS, Store, day, next_cleanup
 from .youtube import VIDEO_ID, YouTubeError, find_channels, read_github, read_list
 
@@ -33,6 +33,7 @@ MAX_BODY = 200_000
 MAX_CLIP = 40_000_000
 CLIP = re.compile(r"(audio|video)/[\w.+-]{1,40}")  # never a type that a browser would run as a page
 CANNOT_PLAY = (100, 101, 150)  # player errors: removed, or not allowed outside YouTube
+SAMPLE = Path(__file__).with_name("sample.mp4")  # a short video message for trying the reminders
 STATIC = {p.name: p.read_bytes() for p in (Path(__file__).parent / "static").iterdir()}
 TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
 HOST = re.compile(r"[A-Za-z0-9.\-]+(:\d+)?|\[[0-9a-fA-F:]+\](:\d+)?")
@@ -207,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/" and not rules.is_parent(self.settings, self.viewer):
             self.store.seen(self.viewer)
         is_open, left = self.access()
+        if route == "/tasks":  # also when video time is over: this is how to earn more
+            return self.send(pages.tasks_page(self.store.tasks(self.viewer), self.store.stars().get(self.viewer, {}), self.store.earned(self.viewer),
+                                              self.query.get("say", ""), self.library()))
         if route == "/status":
             return self.send(json.dumps(self.status(is_open, left)), kind="application/json")
         if not is_open:
@@ -240,19 +244,26 @@ class Handler(BaseHTTPRequestHandler):
         ends = []
         if mine["hours"]:
             hour, minute = map(int, mine["hours"][1].split(":"))
-            usual = rules.is_open({**mine, "bonus_until": 0, "device_bonus": {}}, now)
+            usual = self.usual(mine)
             ends.append((hour * 3600 + minute * 60 - now.hour * 3600 - now.minute * 60 - now.second) % 86400 if usual else 0)
         if mine["daily_limit"]:  # extra time comes on top, because it is not counted
             ends.append(max(0, mine["daily_limit"] * 60 - self.store.used_today(self.viewer)) + extra)
         left = max(min(ends), extra) if ends else None
         return left is None or left > 0, left
 
+    @staticmethod
+    def usual(mine):
+        """Is it within video hours, leaving extra time aside?"""
+        return rules.is_open({**mine, "bonus_until": 0, "device_bonus": {}})
+
     def status(self, is_open, left):
         """Every open page asks for this now and then, so that parents' decisions appear by themselves."""
         reply = {"open": is_open}
         message = self.settings["message"]
         if message and message["until"] > time.time():
-            reply["message"] = {"id": message["id"], "text": message["text"]}
+            reply["message"] = {"id": message["id"], "text": message["text"], **self.recording(message.get("clip"))}
+        if praise := self.store.praise(self.viewer):
+            reply["praise"] = {"at": praise["at"], "title": praise["title"], "note": praise["note"], "good": praise["state"] == "done", "minutes": praise["minutes"]}
         if is_open:
             reply["picks"] = [{"id": v.id, "title": v.title, "at": v.recommended, "note": v.note} for v in pages.picks(self.library())[:10]]
             if left is not None:
@@ -262,14 +273,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def reminders(self, left):
         """The reminders that hold now, in order; app.js shows the newest one it has not shown yet."""
-        due, texts, clips = [], self.settings["reminders"], self.settings["clips"]
+        due, texts = [], self.settings["reminders"]
         every = self.settings["break_every"] * 60
         if texts.get("break") and every and not rules.is_parent(self.settings, self.viewer):
             if count := self.store.used_today(self.viewer) // every:
                 due.append(("break", f"break {day()} {count}"))
         due += [(name, name) for name, limit in (("five", 300), ("one", 60)) if left is not None and left <= limit]
-        return [{"key": key, "text": texts[name], "clip": f"/clip/{name}?v={clips[name]['id']}" if name in clips else "",
-                 "video": name in clips and clips[name]["type"].startswith("video/")} for name, key in due if texts.get(name)]
+        return [{"key": key, "text": texts[name], **self.recording(name)} for name, key in due if texts.get(name)]
+
+    def recording(self, name):
+        clip = self.settings["clips"].get(name)
+        return {"clip": f"/clip/{name}?v={clip['id']}", "video": clip["type"].startswith("video/")} if clip else {"clip": "", "video": False}
 
     def clip(self, name):
         saved = self.settings["clips"].get(name)
@@ -318,15 +332,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.login(ready=bool(self.settings["password"])))
         notice, bad = self.query.get("bad") or self.query.get("done", ""), "bad" in self.query
         if self.route == "/parent":
-            return self.send(pages.parent_home(self.overview(), self.settings, self.devices(), self.store.requests(), notice, bad))
+            return self.send(pages.parent_home(self.overview(), self.settings, self.devices(), self.store.requests(), self.store.sent_tasks(), notice, bad))
         if self.route.startswith("/parent/clip/"):  # the same recording for a parent whose device has no family code
             return self.clip(self.route.removeprefix("/parent/clip/"))
         if self.route == "/parent/pulse":
-            return self.send(json.dumps({"requests": [r["id"] for r in self.store.requests()]}), kind="application/json")
+            return self.send(json.dumps({"requests": [r["id"] for r in self.store.requests()] + [f"task {d['id']} {d['at']}" for d in self.store.sent_tasks()]}), kind="application/json")
         if self.route == "/parent/add":
             return self.send(pages.parent_add(self.categories(), notice, bad))
         if self.route == "/parent/time":
             return self.send(pages.parent_time(self.settings, notice, bad))
+        if self.route == "/parent/tasks":
+            return self.send(pages.parent_tasks(self.store.tasks(), self.store.sent_tasks(), self.store.stars(), self.store.stars(int(time.time()) - 7 * 86400), self.devices(), notice, bad))
         if self.route == "/parent/devices":
             return self.send(pages.parent_devices(self.devices(), self.settings, self.viewer, notice, bad))
         if self.route == "/parent/device":
@@ -451,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
                 row = next((c for c in self.store.coupons() if str(c["at"]) == field("task")), None)
                 text, coupon = (f"I did it: {row['task']}", row["code"]) if row else ("", "")
             return self.send(json.dumps({"sent": bool(text) and self.store.ask(self.viewer, text, coupon)}), kind="application/json")
+        if self.route == "/task":
+            return self.task(field)
         if self.route == "/redeem":
             return self.redeem("".join(field("code").upper().split()))
         if self.route == "/parent/login":
@@ -461,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
                    "/parent/settings": self.save_settings, "/parent/password": self.password, "/parent/logout": self.logout,
                    "/parent/bonus": self.bonus, "/parent/time": self.save_time, "/parent/device": self.device, "/parent/report": self.save_report,
                    "/parent/words": self.words, "/parent/cleanup": self.cleanup, "/parent/message": self.message, "/parent/request": self.request_done, "/parent/note": self.note,
-                   "/parent/coupon": self.coupon, "/parent/reminders": self.save_reminders, "/parent/family-code": self.family_code}
+                   "/parent/coupon": self.coupon, "/parent/tasks": self.save_tasks, "/parent/reminders": self.save_reminders, "/parent/family-code": self.family_code}
         if self.route not in actions:
             return self.not_found()
         actions[self.route](form, field)
@@ -484,12 +502,15 @@ class Handler(BaseHTTPRequestHandler):
         data = self.rfile.read(int(length))
         if len(data) != int(length):
             return
+        self.keep_clip(name, data, kind)
+        self.send("ok", kind="text/plain")
+
+    def keep_clip(self, name, data, kind):
         folder = self.store.path.with_name("clips")
         folder.mkdir(exist_ok=True)
         (folder / f"{name}.new").write_bytes(data)
         (folder / f"{name}.new").replace(folder / name)
         self.store.save_settings(clips={**self.store.settings()["clips"], name: {"id": int(time.time()), "type": kind}})
-        self.send("ok", kind="text/plain")
 
     def login(self, password):
         if not self.attempts.start(self.client):
@@ -516,6 +537,51 @@ class Handler(BaseHTTPRequestHandler):
             reply = {"error": "That code does not work."}
         self.send(json.dumps(reply), kind="application/json")
 
+    def task(self, field):
+        """A child starts a task, says that it is done, or uses the minutes it earned."""
+        do, say = field("do"), ""
+        if do == "use":
+            mine = rules.for_device(self.settings, self.viewer)
+            if mine["paused"]:
+                say = "paused"
+            elif not self.usual(mine):  # earned minutes last longer than the daily limit, but not into the night
+                say = "hours"
+            elif not (mine["hours"] or mine["daily_limit"]):
+                say = "free"
+            elif self.store.use_earned(self.viewer):
+                return self.redirect("/")
+        elif not self.store.move_task(pages.number(field("id")), self.viewer, "started" if do == "start" else "sent", " ".join(field("answer").split())[:300]):
+            say = "early"
+        self.redirect("/tasks" + (f"?say={say}" if say else ""))
+
+    def save_tasks(self, form, field):
+        page = "/parent" if field("from") == "home" else "/parent/tasks"
+        if field("remove"):
+            self.store.remove_task(pages.number(field("remove")))
+            return self.back(page, "Removed. Stars already earned stay.")
+        if field("judge"):
+            good = field("good") == "1"
+            note = " ".join(field("note").split())[:150] or ("Well done!" if good else tasks.AGAIN)
+            if not self.store.judge_task(pages.number(field("judge")), good, note):
+                return self.back(page, "That was already answered.", bad=True)
+            return self.back(page, "Your words and the star are on the way." if good else "Your child can try again.")
+        device = field("device")
+        if device and not any(d["device"] == device for d in self.devices()):
+            return self.back(page, "That device is not here any more.", bad=True)
+        if field("ideas"):
+            chosen = [tasks.IDEAS[n] for n in map(pages.number, form.get("idea", [])) if n < len(tasks.IDEAS)]
+        else:
+            title = " ".join(field("title").split())[:100]
+            valid = title and field("skill") in tasks.SKILLS and field("how") in tasks.HOW and field("repeat") in tasks.REPEAT
+            timer = max(1, min(pages.number(field("amount")), 120)) if field("how") == "timer" else 0
+            chosen = [(title, field("skill"), field("how"), timer, min(pages.number(field("minutes")), 120), field("repeat"))] if valid else []
+        if not chosen:
+            return self.back(page, "Choose or write a task first.", bad=True)
+        if len(self.store.tasks()) + len(chosen) > 100:
+            return self.back(page, "That is more than 100 tasks. Remove some first.", bad=True)
+        self.store.add_tasks([(*task, device) for task in chosen])
+        self.back(page, f"{len(chosen)} task{'s' if len(chosen) > 1 else ''} added." if len(chosen) > 1 else f"Added: {chosen[0][0]}")
+
     def coupon(self, form, field):
         if field("remove"):
             self.store.remove_coupon(field("remove"))
@@ -535,6 +601,13 @@ class Handler(BaseHTTPRequestHandler):
             self.store.save_settings(clips={k: v for k, v in self.settings["clips"].items() if k != field("drop")})
             (self.store.path.with_name("clips") / field("drop")).unlink(missing_ok=True)
             return self.back("/parent/time", "Recording removed.")
+        if field("sample") in DEFAULTS["reminders"]:
+            self.keep_clip(field("sample"), SAMPLE.read_bytes(), "video/mp4")
+            return self.back("/parent/time", "The sample video is in place. Press Show it now to see it on every open screen.")
+        if (name := field("now")) in DEFAULTS["reminders"]:
+            now = int(time.time())
+            self.store.save_settings(message={"id": now, "text": self.settings["reminders"].get(name) or "A message for you", "clip": name, "until": now + 120})
+            return self.back("/parent/time", "It appears on every open screen within 20 seconds, also in the middle of a video.")
         texts = {name: " ".join(field(name).split())[:100] for name in DEFAULTS["reminders"]}
         self.store.save_settings(reminders=texts, break_every=max(5, min(pages.number(field("break_every"), 30), 240)))
         self.back("/parent/time", "Reminders saved.")

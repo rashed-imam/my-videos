@@ -16,7 +16,7 @@ A private video page for children that plays **only what their parents allow**. 
 | **Limit** | Minutes a day for each device, video hours, a pause button, extra time. |
 | **Per device** | Own channels, Shorts on or off, own blocked words, daily limit, hours and pause for each phone or tablet. |
 | **Remind** | Messages before time runs out, also in your own recorded voice. |
-| **Reward** | Coupons: a task done earns extra minutes. |
+| **Grow** | Small tasks for faith, kindness, patience, talking, helping and learning. Children do them, you confirm, and their garden grows. |
 | **Guide** | Recommend videos with a note, block words in titles, approve new videos first. |
 | **Tidy** | Remove videos after a number of views or when they get old, on a schedule. |
 | **Block** | Optional, at home only: a network filter that blocks YouTube outside this page. |
@@ -68,10 +68,22 @@ and `subscriptions.csv` from Google Takeout works as it is. Loading a changed li
 On the parent page, open **Videos** and press **Recommend**, or tick the box when adding a link. The video goes to the top of Home, Shorts and Up next,
 and a message slides in on every open page or app within about 20 seconds. **Recommended** lists them, so you can stop recommending. Nothing appears while the app is closed.
 
-## Time, reminders and rewards
+## Tasks that help children grow
+
+On the parent page, open **Tasks**. Tick some of the 24 ideas or write your own, for every device or one. Children find them under **Tasks** in the app.
+
+- **How it is measured:** the child taps **I did it**, tells you in a few words how it went, or runs a timer that the server checks. Every task then waits for you on **Home**.
+- **You answer** with **Well done** and your own words, or **Not yet** and what is missing. The child sees it within about 20 seconds, on any page.
+- **Reward:** each confirmed task is a star, and stars grow a garden with one bed for each skill. Tasks can also earn extra minutes, which children start themselves, within video hours.
+- **Worship and kindness** come without minutes in the ideas: in a [2016 study](https://www.eva.mpg.de/documents/Wiley-Blackwell/Ulber_Extrinsic_ChildDev_2016_2327864.pdf), prizes made young children share less, and praise did not.
+
+The timer cannot see what the child does meanwhile, and "I did it" is a matter of trust: talk about it together. Stars belong to a device, so a new family code starts new gardens outside your home.
+
+## Time and reminders
 
 - **Time:** a daily limit for each device, video hours, and reminders at 5 minutes left, 1 minute left and after every X minutes. Add a recording of yourself to any of them.
-- **Rewards:** write a task and its minutes to get a coupon code, which works once. Children type it under **You**, or tap **I did it** and you approve it on **Home**.
+- **Try a video message:** under **Time > Reminders** press **Try the sample video**, then **Show it now**. It appears on every open screen within 20 seconds, also in the middle of a video.
+- **Paper coupons** (at the end of **Tasks**): a code for a task and its minutes, which works once.
 - **Home:** pause, give extra time, send a message to every screen, and answer what children ask for.
 - **Videos > Blocked words:** hides channel videos by words in the title.
 - **Report:** minutes a day. It remembers which videos were watched only if you turn that on, for 30 days.
@@ -143,6 +155,10 @@ If devices lose the internet, set their gateway (or the router's DHCP) back to t
 - **No tool replaces a parent.** You choose channels, and a channel can publish something you would not. Use blocked words or **Ask me before showing new videos**, and look in now and then.
 - **Privacy:** everything stays in one SQLite file on your computer. The page counts minutes; it remembers which videos were watched only if you turn the report on. YouTube still sees the videos that a device plays.
 - **Limits a child could get around:** someone who knows the family code can enter it again and count as a new device. Keep the code to yourself, and give new devices strict rules.
+
+## What comes next
+
+Audio stories, a story maker, Islamic Shorts and more: see the [roadmap](ROADMAP.md).
 
 ## How it works
 

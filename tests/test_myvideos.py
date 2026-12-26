@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from myvideos import crawler, pages, rules, web, youtube
+from myvideos import crawler, pages, rules, tasks, web, youtube
 from myvideos.__main__ import import_files
 from myvideos.db import DEFAULTS, Store, next_cleanup
 
@@ -27,7 +27,7 @@ def entry(vid, **more):
 
 
 PARENT_PAGES = ("/parent", "/parent/add", "/parent/channels", "/parent/devices", "/parent/device?of=new", "/parent/videos", "/parent/videos?show=blocked", "/parent/videos?show=picked",
-                "/parent/time", "/parent/rewards", "/parent/report", "/parent/words", "/parent/cleanup", "/parent/settings")
+                "/parent/time", "/parent/rewards", "/parent/tasks", "/parent/report", "/parent/words", "/parent/cleanup", "/parent/settings")
 
 
 class Base(unittest.TestCase):
@@ -779,6 +779,97 @@ class WebTest(Base):
         for _ in range(5):
             self.ask("POST", "/redeem", {"code": "WRONG1"})
         self.assertIn("Too many", self.ask("POST", "/redeem", {"code": "WRONG1"}).text)
+
+    def test_tasks(self):
+        me = "127.0.0.1"
+        self.ask("GET", "/")
+        self.assertIn("No tasks yet", self.ask("GET", "/tasks").text)
+        self.assertEqual(self.ask("POST", "/parent/tasks", {"ideas": 1, "idea": 0}).headers["Location"], "/parent")  # parents only
+        self.assertEqual(self.store.tasks(), [])
+        self.sign_in()
+        add = lambda **f: self.ask("POST", "/parent/tasks", {"title": "Be <kind>", "skill": "kindness", "how": "tick", "repeat": "daily", "minutes": 0, **f}).headers["Location"]
+        do = lambda n, what="send", **f: self.ask("POST", "/task", {"id": n, "do": what, **f}).headers["Location"]
+        judge = lambda good, **f: self.ask("POST", "/parent/tasks", {"judge": self.store.sent_tasks()[0]["id"], "good": good, **f})
+        for wrong in ({"skill": "x"}, {"how": "x"}, {"repeat": "x"}, {"title": " "}, {"device": "10.9.9.9"}):
+            self.assertIn("bad=", add(**wrong))
+        add(minutes=15)
+        add(title="Tell", how="tell", repeat="weekly")
+        add(title="Quran", how="timer", amount=10, skill="faith")
+        self.store.seen("10.0.0.9")
+        add(title="For another", device="10.0.0.9")
+        page = self.ask("GET", "/tasks").text
+        self.assertIn("Be &lt;kind&gt;", page)
+        self.assertNotIn("For another", page)
+        self.assertEqual(do(4), "/tasks?say=early")
+
+        # Measured: words for one, a timer that the server checks for another
+        self.assertEqual(do(2, answer=" "), "/tasks?say=early")
+        self.assertEqual(do(2, answer="I shared <my> car"), "/tasks")
+        self.assertEqual(do(3), "/tasks?say=early")
+        do(3, "start")
+        self.assertEqual(do(3), "/tasks?say=early")
+        with self.store.read() as db:
+            db.execute("UPDATE done SET at = at - 599 WHERE task = 3")
+        do(3, "start")  # does not start again
+        self.assertEqual(do(3), "/tasks?say=early")
+        with self.store.read() as db:
+            db.execute("UPDATE done SET at = at - 1 WHERE task = 3")
+        self.assertEqual(do(3), "/tasks")
+        self.assertIn("I shared &lt;my&gt; car", self.ask("GET", "/parent").text)
+        self.assertEqual(len(json.loads(self.ask("GET", "/parent/pulse").text)["requests"]), 2)
+        for _ in range(2):
+            judge(1)
+        self.assertEqual(self.store.stars(), {me: {"kindness": 1, "faith": 1}})
+
+        # Not yet, then again; once a day
+        do(1)
+        judge(0, note="Under the bed too")
+        status = json.loads(self.ask("GET", "/status").text)["praise"]
+        self.assertEqual((status["good"], status["note"], status["minutes"]), (False, "Under the bed too", 0))
+        self.assertEqual(do(1), "/tasks")
+        number = self.store.sent_tasks()[0]["id"]
+        judge(1, note="MashaAllah!")
+        self.assertIn("bad=", self.ask("POST", "/parent/tasks", {"judge": number, "good": 1}).headers["Location"])
+        self.assertEqual(do(1), "/tasks?say=early")
+        with self.store.read() as db:
+            db.execute("UPDATE done SET period = '2026-01-01' WHERE task = 1")
+        self.assertIn("I did it", self.ask("GET", "/tasks").text)  # a new day
+
+        # Earned minutes wait until the child wants them, and only once
+        self.assertEqual(self.store.earned(me), 15)
+        self.assertEqual(do(0, "use"), "/tasks?say=free")
+        self.store.save_settings(daily_limit=30)
+        self.store.add_time(me, "", 1800)
+        self.assertIn("/tasks", self.ask("GET", "/").text)
+        self.assertIn("You earned 15 minutes", self.ask("GET", "/tasks").text)
+        for setting, says in (({"paused": True}, "paused"), ({"hours": [(datetime.now() + timedelta(hours=n)).strftime("%H:%M") for n in (2, 3)]}, "hours")):
+            self.store.save_settings(**setting)
+            self.assertEqual(do(0, "use"), f"/tasks?say={says}")
+            self.store.save_settings(paused=False, hours=None)
+        self.assertEqual(do(0, "use"), "/")
+        self.assertAlmostEqual(self.left(), 900, delta=3)
+        self.assertEqual(do(0, "use"), "/tasks")
+        self.assertAlmostEqual(self.left(), 900, delta=3)
+
+        self.ask("POST", "/parent/tasks", {"remove": 2})  # its star stays
+        self.assertEqual(self.store.stars()[me]["kindness"], 2)
+        self.ask("POST", "/parent/tasks", {"ideas": 1, "idea": [0, 5, 999]})
+        self.ask("POST", "/parent/tasks", {"ideas": 1, "idea": [0]})
+        self.assertEqual(len(self.store.tasks()), 5)
+        self.assertEqual([tasks.period(r, datetime(2027, 1, 1).date()) for r in ("daily", "weekly", "once")], ["2027-01-01", "2026-W53", ""])
+        self.assertEqual([tasks.plant(n) for n in (0, 1, 2, 3, 15)], [tasks.PLANTS[n][1] for n in (4, 3, 3, 2, 0)])
+        for idea in tasks.IDEAS:
+            self.assertTrue(idea[1] in tasks.SKILLS and idea[2] in tasks.HOW and idea[5] in tasks.REPEAT and (idea[2] == "timer") == (idea[3] > 0), idea)
+
+    def test_sample_video(self):
+        self.sign_in()
+        self.ask("POST", "/parent/reminders", {"sample": "break"})
+        self.ask("POST", "/parent/reminders", {"now": "break"})
+        message = json.loads(self.ask("GET", "/status").text)["message"]
+        self.assertTrue(message["video"])
+        self.assertTrue(message["text"])
+        self.assertTrue(message["clip"].startswith("/clip/break?v="))
+        self.assertEqual((self.folder / "data" / "clips" / "break").read_bytes(), web.SAMPLE.read_bytes())
 
     def test_reminders(self):
         def said():
