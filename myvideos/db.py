@@ -86,6 +86,7 @@ DEFAULTS = {
     "blocked_words": [],    # titles with these are not shown
     "message": None,        # {"id", "text", "until"}, shown on every open page
     "family_code": None,    # devices outside the home network type it once
+    "device_secret": None,  # signs the names of those devices; a new code replaces it, which signs them out
     "password": None,
     "secret": None,         # signs the parent's login cookie
 }
@@ -170,7 +171,7 @@ class Store:
 
     def new_family_code(self):
         """Every device outside the home network has to enter the new code."""
-        self.save_settings(family_code=new_code(8))
+        self.save_settings(family_code=new_code(8), device_secret=secrets.token_hex(32))
         return self.settings()["family_code"]
 
     def check_password(self, password):

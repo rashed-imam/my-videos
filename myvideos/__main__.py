@@ -76,7 +76,7 @@ def main():
             sys.exit(0 if Store().settings()["password"] else 1)
         case ["family-code", *new]:
             store = Store()
-            print(store.new_family_code() if new or not store.settings()["family_code"] else store.settings()["family_code"])
+            print(store.new_family_code() if new or not store.settings()["device_secret"] else store.settings()["family_code"])
         case ["import", folder]:
             import_files(folder)
         case _:

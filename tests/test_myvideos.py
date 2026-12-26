@@ -1,6 +1,8 @@
 """Run with: python3 -m unittest discover tests"""
 import contextlib
 import http.client
+import socket
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
 import tempfile
@@ -556,6 +558,37 @@ class WebTest(Base):
         for _ in range(5):
             self.ask("POST", "/enter", {"code": "WRONG"}, **outside)
         self.assertEqual(self.ask("POST", "/enter", {"code": code}, **outside).status, 429)
+
+    def test_recordings_need_the_code(self):
+        self.store.path.with_name("clips").mkdir(exist_ok=True)
+        (self.store.path.with_name("clips") / "one").write_bytes(b"voice of a parent")
+        self.store.save_settings(clips={"one": {"id": 1, "type": "audio/mpeg"}})
+        outside = {"X_Forwarded_For": "8.8.8.8"}
+        self.assertIn("voice", self.ask("GET", "/clip/one").text)
+        for path in ("/clip/one", "/parent/clip/one", "/certificate", "/something-new"):
+            self.assertNotIn("voice", self.ask("GET", path, **outside).text, path)
+        self.sign_in()
+        self.assertIn("voice", self.ask("GET", "/parent/clip/one", **outside).text)
+
+    def test_unread_body_is_not_the_next_request(self):
+        inner = b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        for head in (b"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: %d", b"HEAD / HTTP/1.1\r\nHost: x\r\nContent-Length: %d", b"POST /ask HTTP/1.1\r\nHost: x/y\r\nContent-Length: %d",
+                     b"POST /ask HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: %d", b"POST /ask HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: %d"):
+            with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) as s:
+                s.sendall(head % len(inner) + b"\r\n\r\n" + inner)
+                reply = b""
+                try:
+                    while part := s.recv(65536):
+                        reply += part
+                except ConnectionResetError:
+                    pass
+            self.assertEqual(reply.count(b"HTTP/1.1 "), 1, head)
+            self.assertIn(b" 400 ", reply.split(b"\r\n")[0], head)
+
+    def test_many_guesses_at_once(self):
+        with ThreadPoolExecutor(20) as pool:
+            replies = list(pool.map(lambda n: self.ask("POST", "/parent/login", {"password": f"wrong{n}"}).status, range(20)))
+        self.assertEqual((replies.count(403), replies.count(429)), (5, 15))
 
     def test_home_addresses(self):
         for address, home in {"192.168.0.5": True, "10.1.1.1": True, "127.0.0.1": True, "100.100.1.1": True, "fd00::1": True, "8.8.8.8": False, "2001:4860::1": False, "x": False}.items():

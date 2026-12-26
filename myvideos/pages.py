@@ -364,7 +364,7 @@ def _reminders(s):
     def one(name, title, extra=""):
         clip = s["clips"].get(name)
         kind = "video" if clip and clip["type"].startswith("video/") else "audio"
-        player = (f'<{kind} controls preload="metadata" src="/clip/{name}?v={clip["id"]}"></{kind}><button class="plain" name="drop" value="{name}">Remove recording</button>'
+        player = (f'<{kind} controls preload="metadata" src="/parent/clip/{name}?v={clip["id"]}"></{kind}><button class="plain" name="drop" value="{name}">Remove recording</button>'
                   if clip else "")
         return (f'<fieldset><legend>{title}</legend>{extra}<label>Message (empty = off)<input name="{name}" maxlength="100" value="{h(s["reminders"].get(name, ""))}"></label>'
                 f'{player}<label class="file">{"Replace the recording" if clip else "Add your own voice or video"}<input type="file" accept="audio/*,video/*" data-for="{name}"></label></fieldset>')

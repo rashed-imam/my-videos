@@ -58,6 +58,7 @@ and VPNs avoid any home filter, so also block the YouTube app with Family Link o
 
 `--online` puts an HTTPS server (Caddy) in front and closes port 8000 to the internet. Every phone enters the **family code** once;
 after that it is known as its own device, with its own daily limit. A new code under **Settings** signs all of them out.
+Type the code in yourself: a child who knows it can enter it again to be a new device, with a new daily limit.
 
 - Open ports 80 and 443 in the provider's firewall. Nothing else, apart from SSH, needs to be open.
 - With your own name: `--online videos.example.com`, after pointing the name at the server. Without one, you get a free `sslip.io` name made from the server's address.

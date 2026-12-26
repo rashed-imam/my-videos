@@ -6,8 +6,8 @@ FILTER_PORT=8081
 
 down() {
     nft delete table ip myvideos 2>/dev/null || true
-    for way in -i -o; do
-        while iptables -D FORWARD $way "$1" -m comment --comment myvideos -j ACCEPT 2>/dev/null; do :; done
+    for way in "-i $1 -o $1" "-i $1" "-o $1"; do  # the last two are from before version 2.3.1
+        while iptables -D FORWARD $way -m comment --comment myvideos -j ACCEPT 2>/dev/null; do :; done
     done
 }
 
@@ -38,8 +38,6 @@ table ip myvideos {
     }
 }
 RULES
-# Docker and ufw drop forwarded traffic unless told otherwise
-for way in -i -o; do
-    iptables -I FORWARD $way "$LAN" -m comment --comment myvideos -j ACCEPT
-done
+# Docker and ufw drop forwarded traffic unless told otherwise. Devices and the router are on the same network, so nothing else is let through
+iptables -I FORWARD -i "$LAN" -o "$LAN" -m comment --comment myvideos -j ACCEPT
 echo "Filtering devices that use this computer as gateway ($LAN)"

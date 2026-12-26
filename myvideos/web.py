@@ -24,7 +24,7 @@ log = logging.getLogger("web")
 PORT = 8000
 # On the internet (install.sh --online): every device needs the family code, and only the HTTPS server on this computer may connect
 ONLINE = os.environ.get("MYVIDEOS_ONLINE") == "1"
-OPEN_TO_ALL = ("/favicon.svg", "/favicon.ico", "/manifest.webmanifest", "/health", "/enter", "/MyVideos.apk")
+OPEN_TO_ALL = re.compile(r"/static/.*|/favicon\.(svg|ico)|/manifest\.webmanifest|/health|/MyVideos\.apk|/parent(/.*)?")  # the parent page has its own login
 APK = Path(__file__).parent.parent / "android" / "MyVideos.apk"
 LOCAL = ("127.0.0.1", "::1")
 SESSION = 7 * 86400
@@ -51,10 +51,19 @@ class Attempts:
         self.failed, self.lock = [], threading.Lock()
         self.beats = {}  # device: when it last said that a video is playing
 
-    def blocked(self, client):
+    def start(self, client):
+        """False when there were too many. Counts the try before it is checked, so that many at once get no extra ones."""
         with self.lock:
             self.failed = [(t, c) for t, c in self.failed if t > time.monotonic() - 300]
-            return len(self.failed) >= 50 or sum(c == client for _, c in self.failed) >= 5
+            if len(self.failed) >= 50 or sum(c == client for _, c in self.failed) >= 5:
+                return False
+            self.failed.append((time.monotonic(), client))
+            return True
+
+    def succeeded(self, client):
+        with self.lock:
+            if mine := next((f for f in reversed(self.failed) if f[1] == client), None):
+                self.failed.remove(mine)
 
     def watched_since(self, client):
         """Seconds since this device's last beat; 0 after a pause. Two open pages on one device do not count double."""
@@ -63,10 +72,6 @@ class Attempts:
             passed = now - self.beats.get(client, -1e9)
             self.beats[client] = now
         return round(passed) if passed <= MAX_BEAT else 0
-
-    def fail(self, client):
-        with self.lock:
-            self.failed.append((time.monotonic(), client))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -98,7 +103,10 @@ class Handler(BaseHTTPRequestHandler):
             self.host = self.headers.get("Host", "")
             url = urlsplit(self.path if self.path.startswith("/") else "/")
             self.route, self.query = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
-            if not HOST.fullmatch(self.host):
+            # A body that nobody reads would be taken for the next request, which may be another person's behind an HTTPS server
+            lengths = self.headers.get_all("Content-Length", [])
+            if "Transfer-Encoding" in self.headers or len(lengths) > 1 or self.command != "POST" and lengths not in ([], ["0"]) or not HOST.fullmatch(self.host):
+                self.close_connection = True
                 return self.send("Bad request", 400)
             self.settings = self.store.settings()
             self.known, self.viewer = self.recognise()
@@ -116,21 +124,21 @@ class Handler(BaseHTTPRequestHandler):
         gives each device a signed name of its own, because all devices of a home share one address on the internet."""
         try:
             name, _, signature = SimpleCookie(self.headers.get("Cookie", ""))["family"].value.partition(".")
-            if self.settings["family_code"] and hmac.compare_digest(signature, self.family_signature(name)):
+            if self.settings["device_secret"] and hmac.compare_digest(signature, self.family_signature(name)):
                 return True, name
         except (KeyError, CookieError, TypeError):
             pass
         return not ONLINE and at_home(self.client), self.client
 
     def family_signature(self, name):
-        return hmac.new(self.settings["family_code"].encode(), name.encode(), hashlib.sha256).hexdigest()
+        return hmac.new(self.settings["device_secret"].encode(), name.encode(), hashlib.sha256).hexdigest()
 
     def enter(self, code):
-        if self.attempts.blocked(self.client):
+        if not self.attempts.start(self.client):
             return self.send(pages.gate("Too many tries. Wait 5 minutes."), 429)
         if not self.settings["family_code"] or not hmac.compare_digest(code.encode(), self.settings["family_code"].encode()):
-            self.attempts.fail(self.client)
             return self.send(pages.gate("That code is not right."), 403)
+        self.attempts.succeeded(self.client)
         name = f"device-{secrets.token_hex(3)}"
         self.redirect("/", [("Set-Cookie", f"family={name}.{self.family_signature(name)}; Max-Age=34560000; Path=/; HttpOnly; SameSite=Lax{self.secure()}")])
 
@@ -164,6 +172,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def get(self):
         route = self.route
+        if not self.known and not OPEN_TO_ALL.fullmatch(route):
+            wants_page = "text/html" in self.headers.get("Accept", "text/html")
+            return self.send(pages.gate(), 200 if wants_page else 403)
         if route.startswith("/static/"):
             name = route.removeprefix("/static/")
             if name in STATIC:
@@ -185,9 +196,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.certificate()
         if route == "/parent" or route.startswith("/parent/"):
             return self.parent_get()
-        if not self.known:
-            wants_page = "text/html" in self.headers.get("Accept", "text/html")
-            return self.send(pages.gate(), 200 if wants_page else 403)
 
         is_open, left = self.access()
         if route == "/status":
@@ -302,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
         notice, bad = self.query.get("bad") or self.query.get("done", ""), "bad" in self.query
         if self.route == "/parent":
             return self.send(pages.parent_home(self.overview(), self.settings, self.devices(), self.store.requests(), notice, bad))
+        if self.route.startswith("/parent/clip/"):  # the same recording for a parent whose device has no family code
+            return self.clip(self.route.removeprefix("/parent/clip/"))
         if self.route == "/parent/pulse":
             return self.send(json.dumps({"requests": [r["id"] for r in self.store.requests()]}), kind="application/json")
         if self.route == "/parent/add":
@@ -451,11 +461,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send("ok", kind="text/plain")
 
     def login(self, password):
-        if self.attempts.blocked(self.client):
+        if not self.attempts.start(self.client):
             return self.send(pages.login("Too many tries. Wait 5 minutes."), 429)
         if not self.store.check_password(password):
-            self.attempts.fail(self.client)
             return self.send(pages.login("That password is not right."), 403)
+        self.attempts.succeeded(self.client)
         expires = int(time.time()) + SESSION
         self.redirect("/parent", [("Set-Cookie", f"parent={expires}.{self.signed(expires)}; Max-Age={SESSION}; Path=/parent; HttpOnly; SameSite=Strict{self.secure()}")])
 
@@ -464,14 +474,14 @@ class Handler(BaseHTTPRequestHandler):
         self.back("/parent/settings", "There is a new code. Every device outside your home has to enter it.")
 
     def redeem(self, code):
-        if self.guesses.blocked(self.client):
-            reply = {"error": "Too many tries. Wait 5 minutes."}
-        elif self.settings["paused"]:
+        if self.settings["paused"]:
             reply = {"error": "Videos are paused now. Keep your code for later."}
+        elif not self.guesses.start(self.client):
+            reply = {"error": "Too many tries. Wait 5 minutes."}
         elif minutes := self.store.redeem(code, self.viewer):
+            self.guesses.succeeded(self.client)
             reply = {"minutes": minutes}
         else:
-            self.guesses.fail(self.client)
             reply = {"error": "That code does not work."}
         self.send(json.dumps(reply), kind="application/json")
 
@@ -631,11 +641,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def password(self, form, field):
         old, new = form.get("old", [""])[0], form.get("new", [""])[0]
-        if self.attempts.blocked(self.client):
+        if not self.attempts.start(self.client):
             return self.back("/parent/settings", "Too many tries. Wait 5 minutes.", bad=True)
         if not self.store.check_password(old):
-            self.attempts.fail(self.client)
             return self.back("/parent/settings", "The current password is not right.", bad=True)
+        self.attempts.succeeded(self.client)
         if len(new) < 6:
             return self.back("/parent/settings", "Use 6 or more characters.", bad=True)
         self.store.set_password(new)
@@ -660,7 +670,7 @@ def at_home(address):
 
 
 def make_server(store, port=PORT, address=""):
-    if not store.settings()["family_code"]:
+    if not store.settings()["device_secret"]:
         store.new_family_code()
     return Server((address, port), type("BoundHandler", (Handler,), {"store": store, "attempts": Attempts(), "guesses": Attempts()}))
 
