@@ -194,9 +194,13 @@ function startHome() {
   let category = "", from = size, run = 0, busy = false, wait;
   const get = (extra) => getText(`/cards?${new URLSearchParams({ q: search.value.trim(), c: category, ...extra })}`);
 
+  const settle = () => { grid.classList.remove("waiting"); $$(".bone", grid).forEach((bone) => bone.remove()); };
+
   async function show() {
     const mine = ++run;
     busy = true;
+    // Only when it takes a moment: shapes that flash up for an instant look worse than none
+    const slow = setTimeout(() => { settle(); grid.classList.add("waiting"); grid.insertAdjacentHTML("beforeend", bones(8)); }, 150);
     try {
       const [videos, shorts] = await Promise.all([get({}), get({ short: 1 })]);
       if (mine !== run) return; // a newer search has started
@@ -213,13 +217,14 @@ function startHome() {
       from = size;
       decorate();
     } catch { if (mine === run) toast("Can't search right now. Check the Wi-Fi."); }
-    finally { if (mine === run) busy = false; }
+    finally { clearTimeout(slow); if (mine === run) { busy = false; settle(); } }
   }
 
   async function loadMore() {
     if (busy || more.hidden) return;
     const mine = run;
     busy = true;
+    grid.insertAdjacentHTML("beforeend", bones(4));
     try {
       const videos = await get({ from });
       if (mine !== run) return;
@@ -228,7 +233,7 @@ function startHome() {
       more.hidden = !videos;
       decorate();
     } catch { return; } // scrolling again tries again
-    finally { if (mine === run) busy = false; }
+    finally { if (mine === run) { busy = false; settle(); } }
     if (!more.hidden && more.getBoundingClientRect().top < innerHeight + 600) loadMore();
   }
 
@@ -251,12 +256,14 @@ function startYou() {
   for (const [key, name] of [["at", ".history"], ["save", ".later"], ["like", ".liked"]]) {
     const ids = Object.keys(db).filter((id) => db[id][key]).sort((a, b) => db[b][key] - db[a][key]).slice(0, 60);
     if (!ids.length) continue;
+    const shelf = $(`${name} .shelf`);
+    shelf.innerHTML = bones(Math.min(ids.length, 6));
     getText(`/cards?ids=${ids.join()}`).then((cards) => {
+      shelf.innerHTML = cards;
       if (!cards) return;
-      $(`${name} .shelf`).innerHTML = cards;
       $(`${name} .dim`).hidden = true;
       decorate();
-    }).catch(() => toast("Can't load your lists. Check the Wi-Fi."));
+    }).catch(() => { shelf.innerHTML = ""; toast("Can't load your lists. Check the Wi-Fi."); });
   }
 }
 
@@ -268,12 +275,18 @@ function startPlayer({ onState, onError, loops }) {
   const command = (func, ...args) => send({ event: "command", func, args });
   const hello = setInterval(() => (ready ? clearInterval(hello) : send({ event: "listening" })), 300);
 
+  // A spinner until YouTube's player answers; from then on it has its own
+  const here = () => frame.parentElement.classList.remove("waiting");
+  frame.parentElement.classList.add("waiting");
+  setTimeout(here, 10000);
+
   addEventListener("message", (e) => {
     if (e.origin !== origin || e.source !== frame.contentWindow) return;
     let message;
     try { message = JSON.parse(e.data); } catch { return; }
     if (!ready) {
       ready = true;
+      here();
       ["onStateChange", "onError"].forEach((name) => command("addEventListener", name));
       if (wanted) command("loadVideoById", wanted); // swiped before the player had started
     }

@@ -23,6 +23,7 @@ Each line is an issue on GitHub with its own checklist. They are built one by on
 
 ## Done
 
+- [x] 2.7: shimmer, page transitions and other loading animations
 - [x] 2.6: tasks with stars, a garden, a timer and a parent's answer; a sample video message
 - [x] 2.5: own rules for each device
 - [x] 2.4: channel search, lists from files and GitHub, automatic clean-up

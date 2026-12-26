@@ -145,3 +145,21 @@ form:has(option[value=all]:checked) .ticks,form:not(:has(option[value=own]:check
 .use{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:16px 0;padding:14px 16px;border-radius:18px;background:#ffd76655}blockquote{margin:28px 0;padding:20px;border:1px solid var(--line);border-radius:18px;text-align:center}blockquote p{margin:0 0 6px;font-size:18px;font-weight:600}cite{font-style:normal;font-size:13px;color:var(--dim)}
 .garden{grid-template-columns:repeat(3,1fr)}.garden li{display:grid;justify-items:center;align-content:start;gap:4px;padding:14px 6px;border-radius:18px;background:var(--soft);text-align:center}.garden .picture{font-size:32px}.task-page h2{padding:0}.message.go-tasks{padding:0 16px 24px}
 .judge{display:flex;flex-wrap:wrap;gap:8px}.parent .judge input{flex:1 1 220px;width:auto}.skills{display:flex;flex-wrap:wrap;gap:6px 16px}.parent .skills b{display:inline}form:not(:has(option[value=timer]:checked)) .timer-only{display:none}
+.js .pic .thumb{transition:opacity .25s}.js .pic:not(.ok) .thumb{opacity:0}
+.js .pic:not(.ok):before,.bone p:before,.bone .avatar:before{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,var(--shine) 50%,transparent 80%);animation:shimmer 1.4s ease-in-out infinite}
+:root{--bone:#e4e4e4;--shine:#fffffff0}@media(prefers-color-scheme:dark){:root{--bone:#272727;--shine:#ffffff24}}.shorts{--bone:#272727;--shine:#ffffff24}.js .pic:not(.ok){background:var(--bone)}
+@keyframes shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+.bone .pic{width:100%;aspect-ratio:16/9}.bone .top{aspect-ratio:auto;height:117px;border-radius:20px}.bone .tall{aspect-ratio:9/16;max-height:calc(100dvh - 150px);max-width:420px;margin:auto}.shelf .bone{flex:none;width:210px}.bone .info>div,.row>div{flex:1}.row{display:flex;gap:14px;padding:16px 0}
+.bone p,.bone .avatar{position:relative;overflow:hidden;background:var(--bone)}.bone p{height:14px;margin:4px 0 10px;border-radius:4px}.bone p+p{width:60%}
+.grid.waiting>a,.grid.waiting>.shorts-shelf,main.leaving>:not(.stand-in){display:none!important}.stand-in{width:100%;max-width:1400px;margin:0 auto;padding:12px 16px}
+.loading-line{position:fixed;z-index:99;left:0;top:0;width:100%;height:3px;background:var(--brand);transform-origin:left;animation:run 8s cubic-bezier(.1,.7,.2,1) forwards}@keyframes run{from{transform:scaleX(0)}to{transform:scaleX(.92)}}
+.screen.waiting:after,.track.waiting:after{content:"";position:absolute;z-index:1;left:50%;top:50%;width:48px;height:48px;margin:-24px;border:4px solid #ffffff40;border-top-color:#fff;border-radius:50%;pointer-events:none;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+nav svg{transition:transform .2s}nav a[aria-current] svg{transform:scale(1.12)}nav a:active svg{transform:scale(.88)}
+header{view-transition-name:top}nav{view-transition-name:nav}.tabs{view-transition-name:tabs}main{view-transition-name:page}
+::view-transition-old(page){animation:leave .12s ease-in both}::view-transition-new(page){animation:enter .26s .06s cubic-bezier(.2,.8,.2,1) both}
+@keyframes leave{to{opacity:0}}@keyframes enter{from{opacity:0;transform:translateY(14px)}}
+@supports not (view-transition-name:none){main{animation:fade .2s ease-out}}@keyframes fade{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.js .pic:not(.ok):before,.bone p:before,.bone .avatar:before{background:var(--shine);animation:pulse 2s ease-in-out infinite}.loading-line{animation:none;transform:scaleX(.6)}main{animation:none}nav svg{transition:none}}
+@keyframes pulse{0%,to{opacity:0}50%{opacity:.6}}
+.stand-in .shelf{overflow:hidden}
+.stand-in:has(.task-page){padding:0}

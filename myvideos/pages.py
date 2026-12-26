@@ -48,7 +48,7 @@ def _document(title, body, page, scripts="app.js"):
         '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My Videos">'
         f'<title>{h(title)}</title><link rel="icon" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest">'
         f'<link rel="preconnect" href="https://i.ytimg.com"><link rel="preconnect" href="{NOCOOKIE}">'
-        f'<link rel="stylesheet" href="/static/app.css?v={__version__}"><script src="/static/{scripts}?v={__version__}" defer></script>'
+        f'<link rel="stylesheet" href="/static/app.css?v={__version__}"><script src="/static/loading.js?v={__version__}" defer></script><script src="/static/{scripts}?v={__version__}" defer></script>'
         f'</head><body class="{page}" data-page="{page}">{body}</body></html>')
 
 
