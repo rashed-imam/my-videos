@@ -252,6 +252,7 @@ class RankingTest(unittest.TestCase):
         self.assertGreater(len({v[0] for v in c}), 2)
         self.assertEqual(self.first(subscribed=["d"])[0][0], "d")
         self.assertNotIn("c0____video", self.first("c0____videod"))  # seen: something new comes first
+        self.assertNotEqual(self.first("c0____videol")[0], "c0____video")  # also when it was liked
         # The other channel of the same category comes before the rest
         places = self.first("a9____videol", count=40)
         self.assertLess(places.index("b0____video"), places.index("c0____video"))
@@ -770,7 +771,8 @@ class WebTest(Base):
         self.assertEqual(ids("/", "taste=%00;"), plain)
         mine = ids("/", liked)
         self.assertGreater(sum(i[:3] == "two" for i in mine[:10]), sum(i[:3] == "two" for i in plain[:10]))
-        # Scrolling goes on in the same order, whatever was watched meanwhile
+        # Scrolling goes on in the same order, whatever was watched or opened meanwhile
+        self.ask("GET", "/subscriptions", Cookie="taste=one00000003l")
         rest = [i for start in (40, 80, 120) for i in ids(f"/cards?from={start}", "taste=one00000003l")]
         full = [i for i in mine if i != B]
         self.assertEqual(len(full + rest), len(set(full + rest)))

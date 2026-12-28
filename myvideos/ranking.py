@@ -8,14 +8,14 @@ import time
 SIGNALS = re.compile(r"([\w-]{11})([lsdwo])", re.ASCII)
 MOST = 60
 WORTH = {"l": 3, "s": 2, "d": 2, "w": 1, "o": -0.5}  # liked, saved, seen to the end, seen in part, soon left
-SEEN = {"d": 1.5, "w": 0.7, "o": 0.2}  # steps back, so that something new comes up; still there further down
+SEEN = {"l": 1, "s": 0, "d": 1.5, "w": 0.7, "o": 0.2}  # steps back, so that something new comes up; still there further down
 SUBSCRIBED = 3
 FRESH_DAYS = 14
 VARIETY = 0.25  # each further video of a channel steps back a little, so that no channel fills the page
 
 
 def signals(cookie):
-    """[(video, letter)], the newest first."""
+    """[(video, letter)], the newest first; watched Shorts come at the end."""
     return [(m[1], m[2]) for part in cookie.split(".")[:MOST] if (m := SIGNALS.fullmatch(part))]
 
 

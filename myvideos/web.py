@@ -139,11 +139,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.store.library() if rules.is_parent(self.settings, self.viewer) else self.store.library_for(self.viewer)
 
     def in_order(self, library):
-        """The library as this device likes it. The order holds until the next page, so that scrolling
-        and swiping go on where they were."""
+        """The library as this device likes it. The order holds until Home is opened anew, so that
+        scrolling and swiping go on where they were, also after a look at another tab."""
         if not self.settings["ranking"]:
             return library
-        order = self.orders.get(self.viewer) if self.route == "/cards" or self.route.startswith("/watch/") else None
+        order = None if self.route == "/" else self.orders.get(self.viewer)
         if order is None:
             try:
                 sent = SimpleCookie(self.headers.get("Cookie", ""))["taste"].value

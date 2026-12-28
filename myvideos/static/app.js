@@ -13,9 +13,12 @@ const record = (id) => (db[id] ??= {});
 // Each is a video and a letter: liked, saved, done, watched, or opened and soon left (see ranking.py)
 function share() {
   const latest = (v) => Math.max(v.like || 0, v.save || 0, v.done || 0, v.at || 0);
-  const letter = (v) => (v.like ? "l" : v.save ? "s" : v.done ? "d" : v.t === 0 || v.t > v.d * 0.3 ? "w" : "o");
-  const ids = Object.keys(db).filter((id) => /^[\w-]{11}$/.test(id) && latest(db[id])).sort((a, b) => latest(db[b]) - latest(db[a])).slice(0, 60);
-  document.cookie = `taste=${ids.map((id) => id + letter(db[id])).join(".")}; path=/; max-age=31536000; samesite=lax`;
+  const letter = (v) => (v.like ? "l" : v.save ? "s" : v.done ? "d" : v.t === 0 || v.t > Math.min(v.d * 0.3, 120) ? "w" : "o");
+  const ids = Object.keys(db).filter((id) => /^[\w-]{11}$/.test(id) && latest(db[id])).sort((a, b) => latest(db[b]) - latest(db[a]));
+  // Watched Shorts only tell what was seen. They are many, so they must not push out what says more
+  const passing = (id) => db[id].short && !db[id].like && !db[id].save;
+  const sent = [...ids.filter((id) => !passing(id)).slice(0, 45), ...ids.filter(passing).slice(0, 15)];
+  document.cookie = `taste=${sent.map((id) => id + letter(db[id])).join(".")}; path=/; max-age=31536000; samesite=lax`;
 }
 const store = () => { write("myvideos", JSON.stringify(db)); share(); };
 share();
@@ -367,7 +370,7 @@ function startPlayer({ onState, onError, loops }) {
     if (typeof now === "number" && now !== state) {
       state = now;
       if (state === 1) here();
-      if (state === 1) { item.at = Date.now(); beat(); }
+      if (state === 1) { item.at = Date.now(); if (loops) item.short = 1; beat(); }
       onState(state);
       store();
       if (state === 0) finished();

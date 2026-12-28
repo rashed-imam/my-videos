@@ -83,7 +83,7 @@ Home, Shorts and Up next put forward what this child likes. They learn from what
 - **Only your list.** It changes the order and never adds a video. What you recommend yourself still stands on top.
 - **Always a mix.** Other channels keep their turn, new videos go up, and what was already seen steps back.
 - **Shorts** do not count for being watched, because they repeat by themselves. Only a like does, so watching many does not bring more of the same.
-- **Private.** The device itself keeps the last 60 videos and sends them along when it opens a page. My Videos sorts with them and stores nothing.
+- **Private.** The device itself picks the newest 60 signs of this and sends them along when it opens a page. My Videos sorts with them and stores nothing.
 
 Turn it off under **Settings > Order of videos**: channels then simply take turns, the newest videos first.
 

@@ -34,7 +34,7 @@ The Android app is built with `android/build.sh`, which needs the Android SDK (p
 - **Two ways to know a device:** its network address at home, a signed cookie after the family code elsewhere.
 - **One device, one set of rules.** `rules.for_device` puts a device's own time rules over those of the house, and `Store.library_for` gives it its part of the videos. The page and the network filter both use them.
 - **Subscriptions only choose among what is allowed.** The page looks each one up in the device's own part of the library, so a channel that a parent takes away is gone there too.
-- **What a child likes stays on the device.** `app.js` sends the newest signals in a cookie, and `ranking.py` sorts the device's library with them: liking a channel and its category, freshness, a step back for what was seen, and a growing step back for each further video of one channel. The order is kept in memory until the next page, so that scrolling goes on where it was.
+- **What a child likes stays on the device.** `app.js` sends the newest signals in a cookie, and `ranking.py` sorts the device's library with them: liking a channel and its category, freshness, a step back for what was seen, and a growing step back for each further video of one channel. The order is kept in memory until Home is opened anew, so that scrolling goes on where it was.
 - **Tasks count once a day, a week or ever.** `tasks.period` names the day or week, and the database allows one entry for each task, device and period. Earned minutes stay in that entry until the child uses them.
 - **Only parents make the server open other addresses,** and only YouTube and GitHub.
 
