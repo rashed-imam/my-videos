@@ -104,6 +104,7 @@ DEFAULTS = {
     "paused": False,        # parent switched videos off for now
     "strict": False,        # check embedded players too (devices need the certificate)
     "parent_ips": [],       # devices that are never filtered
+    "ranking": True,        # each device sees what it likes first
     "review_new": False,    # new channel videos wait for approval
     "daily_limit": 0,       # minutes a day for each device; 0 = no limit
     "bonus_until": 0,       # extra time given by a parent
