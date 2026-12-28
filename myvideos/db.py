@@ -88,12 +88,15 @@ CREATE TABLE IF NOT EXISTS done (
     UNIQUE (task, device, period)
 );
 CREATE TABLE IF NOT EXISTS subs (device TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (device, channel));
+CREATE TABLE IF NOT EXISTS logos (name TEXT PRIMARY KEY, kind TEXT NOT NULL, picture BLOB NOT NULL);  -- channels.logo
 CREATE INDEX IF NOT EXISTS videos_source ON videos (source);
 CREATE INDEX IF NOT EXISTS videos_seq ON videos (seq);
 """
 
 NUMBER, TEXT = "INTEGER NOT NULL DEFAULT 0", "TEXT NOT NULL DEFAULT ''"
-ADDED_LATER = {"published": NUMBER, "next_details": NUMBER, "recommended": NUMBER, "note": TEXT, "cleared": NUMBER, "views": NUMBER, "kept": NUMBER}
+ADDED_LATER = {"videos": {"published": NUMBER, "next_details": NUMBER, "recommended": NUMBER, "note": TEXT, "cleared": NUMBER, "views": NUMBER, "kept": NUMBER,
+                          "youtube_views": NUMBER},  # `views` are those of this family
+               "channels": {"logo": TEXT, "counted": NUMBER}}  # the name of its picture, and when the views of all its videos were read
 KEEP_DAYS = 30  # of the watch report
 # What the clean-up removes. Recommended videos stay; age counts only for channel videos, not for a parent's own choices
 LEAVING = """state = 'ok' AND problem = 0 AND recommended = 0 AND (:views > 0 AND views >= :views
@@ -141,6 +144,8 @@ class Video:
     recommended: int = 0
     note: str = ""
     source: str = ""
+    views: int = 0  # on YouTube; 0 = not known
+    logo: str = ""
 
 
 def sees(rule, video):
@@ -165,10 +170,11 @@ class Store:
             db.executescript(SCHEMA)
             db.execute("INSERT OR IGNORE INTO settings VALUES ('revision', '0')")
             db.execute("BEGIN IMMEDIATE")  # the web page and the crawler may start together
-            existing = {r["name"] for r in db.execute("PRAGMA table_info(videos)")}
-            for column, kind in ADDED_LATER.items():
-                if column not in existing:
-                    db.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")
+            for table, columns in ADDED_LATER.items():
+                existing = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                for column, kind in columns.items():
+                    if column not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             db.execute("COMMIT")
 
     @contextmanager
@@ -242,7 +248,7 @@ class Store:
                 with self.read() as db:
                     rows = db.execute("""
                         SELECT v.id, v.title, COALESCE(c.category, v.category) AS category, v.channel, v.short, v.duration,
-                               v.published, v.recommended, v.note, v.cleared, v.source
+                               v.published, v.recommended, v.note, v.cleared, v.source, v.youtube_views, COALESCE(c.logo, '') AS logo
                         FROM videos v LEFT JOIN channels c ON c.url = v.source
                         WHERE v.state = 'ok' AND v.problem = 0
                         ORDER BY ROW_NUMBER() OVER (PARTITION BY v.source, v.short ORDER BY v.seq DESC), v.seq DESC""").fetchall()
@@ -257,7 +263,7 @@ class Store:
                                and (word := self._checked[1][r["title"]])}
                     self._library = (revision, {
                         r["id"]: Video(r["id"], r["title"] or "Video", r["category"], r["channel"], bool(r["short"]), r["duration"],
-                                       r["published"], r["recommended"], r["note"], r["source"])
+                                       r["published"], r["recommended"], r["note"], r["source"], r["youtube_views"], r["logo"])
                         for r in rows if r["id"] not in blocked}, blocked)
             return self._library[1]
 
@@ -554,6 +560,12 @@ class Store:
             db.executemany("DELETE FROM channels WHERE url = ?", [(url,) for url in urls])
             db.executemany("DELETE FROM videos WHERE source = ?", [(url,) for url in urls])
             db.executemany("DELETE FROM subs WHERE channel = ?", [(url,) for url in urls])
+            db.execute("DELETE FROM logos WHERE name NOT IN (SELECT logo FROM channels)")
+
+    def logo(self, name):
+        """(type, picture) or None"""
+        with self.read() as db:
+            return db.execute("SELECT kind, picture FROM logos WHERE name = ?", (name,)).fetchone()
 
     def backup(self):
         """Keep one safe copy; replaced in a single step."""

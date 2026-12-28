@@ -1,4 +1,5 @@
 """Background service: reads allowed channels, adds new videos and looks up missing titles, dates and lengths."""
+import hashlib
 import logging
 import time
 
@@ -7,30 +8,42 @@ from .db import Store, next_cleanup, next_seq
 
 log = logging.getLogger("crawler")
 CHECK_EVERY = 3600
+COUNT_EVERY = 30 * 86400  # how often the views of a whole channel are read again
 RECENT = 50  # how many of the newest entries a routine check looks at
 MAX_WAIT = 6 * 3600
 PAUSE = 10  # seconds between two channels, also when a parent adds a long list
 DETAILS_EVERY = 20  # seconds between single lookups; faster ones make YouTube block this address
 
 
-def check_channel(store, channel, list_tab=youtube.list_tab):
+def check_channel(store, channel, list_tab=youtube.list_tab, read_logo=youtube.read_logo):
     """Read one channel and store what is new. Returns how many videos were added."""
     url, limit = channel["url"], channel["max_items"]
-    found, name, error = [], channel["name"], ""
+    found, name, error, logo = [], channel["name"], "", ""
+    count_all = channel["counted"] < time.time() - COUNT_EVERY
     for tab in ("videos", "shorts"):
         try:
-            entries = list_tab(url, tab, min(limit or RECENT, RECENT) if channel["complete"] else limit)
-            if channel["complete"] and len(entries) >= RECENT and not _any_known(store, entries):
+            some = channel["complete"] and not (count_all and tab == "videos")  # the list of Shorts has no views
+            entries = list_tab(url, tab, min(limit or RECENT, RECENT) if some else limit)
+            if some and len(entries) >= RECENT and not _any_known(store, entries):
                 entries = list_tab(url, tab, limit)  # away for long: read everything again
         except youtube.YouTubeError as e:
             error = str(e)
             continue
         for e in entries:
             name = e.get("playlist_channel") or e.get("playlist_uploader") or name
+            logo = e.get("logo") or logo
             if youtube.watchable(e):
-                found.append((e["id"], e.get("title") or "", tab == "shorts", int(e.get("duration") or 0), int(e.get("timestamp") or 0)))
+                found.append((e["id"], e.get("title") or "", tab == "shorts", int(e.get("duration") or 0), int(e.get("timestamp") or 0), int(e.get("view_count") or 0)))
     if not found and not error and not channel["complete"]:
         error = "No videos found. Check that the channel link is right."
+
+    picture = None
+    logo_name = hashlib.sha256(logo.encode()).hexdigest()[:16] if logo else channel["logo"]
+    if logo_name != channel["logo"]:
+        try:
+            picture = read_logo(logo)
+        except OSError as e:  # the first letter of the name stands in for it
+            log.warning("%s: no logo (%s)", name or url, e)
 
     now = int(time.time())
     with store.write() as db:
@@ -41,12 +54,19 @@ def check_channel(store, channel, list_tab=youtube.list_tab):
         state = "pending" if channel["complete"] and review and review[0] == "true" else "ok"
         seq, before = next_seq(db), db.total_changes
         # Oldest first, so the newest video gets the highest number
-        db.executemany("""INSERT OR IGNORE INTO videos (id, title, short, duration, published, channel, source, state, seq)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        db.executemany("""INSERT OR IGNORE INTO videos (id, title, short, duration, published, youtube_views, channel, source, state, seq)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                        [(*v, name, url, state, seq + n) for n, v in enumerate(reversed(found))])
         added = db.total_changes - before
         # Videos stored before version 2.1 have no date yet
         db.executemany("UPDATE videos SET published = ? WHERE id = ? AND published = 0", [(v[4], v[0]) for v in found if v[4]])
+        db.executemany("UPDATE videos SET youtube_views = ? WHERE id = ?", [(v[5], v[0]) for v in found if v[5]])
+        if picture:
+            db.execute("INSERT OR REPLACE INTO logos VALUES (?, ?, ?)", (logo_name, *picture))
+            db.execute("UPDATE channels SET logo = ? WHERE url = ?", (logo_name, url))
+            db.execute("DELETE FROM logos WHERE name NOT IN (SELECT logo FROM channels)")
+        if count_all and not error:
+            db.execute("UPDATE channels SET counted = ? WHERE url = ?", (now, url))
         failures = row["failures"] + 1 if error else 0
         wait = min(300 * 2 ** (failures - 1), MAX_WAIT) if error else CHECK_EVERY
         db.execute("UPDATE channels SET name = ?, error = ?, failures = ?, next_check = ?, complete = ? WHERE url = ?",
@@ -86,22 +106,23 @@ def fill_titles(store, video_info=youtube.video_info):
 
 
 def fill_details(store, details=youtube.details):
-    """Look up the date and length of one video that lacks them, recommended ones first."""
+    """Look up the date, length and views of one video that lacks them: recommended ones first, those that only lack views last."""
     now = int(time.time())
     with store.read() as db:
-        row = db.execute("""SELECT id FROM videos WHERE state = 'ok' AND problem = 0 AND (published = 0 OR duration = 0)
-                            AND next_details <= ? ORDER BY recommended DESC, seq DESC LIMIT 1""", (now,)).fetchone()
+        row = db.execute("""SELECT id FROM videos WHERE state = 'ok' AND problem = 0 AND (published = 0 OR duration = 0 OR youtube_views = 0)
+                            AND next_details <= ? ORDER BY recommended DESC, (published = 0 OR duration = 0) DESC, seq DESC LIMIT 1""", (now,)).fetchone()
     if not row:
         return False
-    length = published = 0
+    length = published = views = 0
     try:
-        length, published = details(row["id"])
+        length, published, views = details(row["id"])
     except youtube.YouTubeError as e:  # says nothing about whether children can play it, so it stays visible
         log.warning("%s: no date or length yet (%s)", row["id"], e)
     with store.write() as db:  # YouTube sometimes leaves the date out: ask again tomorrow
         db.execute("""UPDATE videos SET duration = CASE duration WHEN 0 THEN ? ELSE duration END,
-                      published = CASE published WHEN 0 THEN ? ELSE published END, next_details = ? WHERE id = ?""",
-                   (length, published, now + 86400, row["id"]))
+                      published = CASE published WHEN 0 THEN ? ELSE published END,
+                      youtube_views = MAX(youtube_views, ?), next_details = ? WHERE id = ?""",
+                   (length, published, views, now + 86400, row["id"]))
     return True
 
 

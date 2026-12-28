@@ -37,7 +37,9 @@ header .find{display:none;flex:none;width:40px;height:40px;padding:8px;border:0;
 .info{display:flex;gap:12px;padding-top:12px}
 .avatar{flex:none;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700}
 .title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:16px;font-weight:600;overflow-wrap:anywhere}
-.dim{color:var(--dim);font-size:13px}
+.dim{color:var(--dim);font-size:13px}.who:not(:last-child):after{content:" \B7  "}
+@media(min-width:641px){main>.grid .info .dim>span{display:block}main>.grid .who:after{display:none}}
+.avatar img,.list .avatar img{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:50%;background:var(--soft)}
 h2{display:flex;align-items:center;gap:8px;font-size:20px;margin:4px 0 12px}h2 svg{color:var(--brand)}
 .shelf{display:flex;gap:12px;overflow-x:auto;margin-bottom:28px;padding-bottom:6px}
 .shelf a{flex:none;width:170px}.shelf .thumb{aspect-ratio:9/16}.shelf .title{margin-top:8px;font-size:15px}.shelf .info{padding-top:8px}.shelf .info .title{margin:0}.about .info{align-items:center;padding-top:10px}

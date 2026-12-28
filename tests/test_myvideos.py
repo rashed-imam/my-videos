@@ -156,6 +156,55 @@ class CrawlerTest(Base):
         self.store.remove_channels([CHANNEL])
         self.assertEqual(list(self.store.library()), [B])
 
+    def test_views_and_logo(self):
+        self.store.save_channel(CHANNEL)
+        address, pictures, reads = "https://yt3.googleusercontent.com/one", [], []
+
+        def tab(_, name, limit=0):
+            reads.append((name, limit))
+            return [entry(A, view_count=1200, logo=address), entry(B, logo=address)] if name == "videos" else []
+
+        def logo(url):
+            pictures.append(url)
+            if "broken" in url:
+                raise OSError("404")
+            return "image/png", b"picture of " + url.encode()
+
+        crawl = lambda: crawler.check_channel(self.store, self.channel(), tab, logo)
+        crawl(), crawl()
+        library = self.store.library()
+        self.assertEqual((library[A].views, library[B].views, pictures), (1200, 0, [address]))
+        first = library[A].logo
+        self.assertEqual(self.store.logo(first)["picture"], b"picture of " + address.encode())
+        self.assertIn(("videos", crawler.RECENT), reads)  # only the first read looks at everything
+        address = "https://yt3.googleusercontent.com/broken"
+        with self.assertLogs("crawler"):
+            crawl()
+        self.assertEqual(self.store.library()[A].logo, first)
+        address = "https://yt3.googleusercontent.com/two"
+        crawl()
+        self.assertIsNone(self.store.logo(first))
+        self.assertIsNotNone(self.store.logo(self.store.library()[A].logo))
+        # A month later all views are read once more, although the channel is complete
+        with self.store.write() as db:
+            db.execute("UPDATE channels SET counted = counted - ?", (crawler.COUNT_EVERY + 1,))
+        reads.clear()
+        crawl()
+        self.assertEqual(reads, [("videos", 0), ("shorts", crawler.RECENT)])
+        self.store.remove_channels([CHANNEL])
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM logos").fetchone()[0], 0)
+
+    def test_channel_list(self):
+        about = {"thumbnails": [{"id": "0", "url": "x"}, {"id": "avatar_uncropped", "url": "https://yt3.googleusercontent.com/aB-_1/x=s0"}]}
+        with mock.patch("myvideos.youtube._yt_dlp", return_value=[entry(A), about]):
+            self.assertEqual([(e["id"], e["logo"]) for e in youtube.list_tab(CHANNEL, "videos")], [(A, "https://yt3.googleusercontent.com/aB-_1/x=s0")])
+        about["thumbnails"][1]["url"] = "http://192.168.0.1/admin"  # this computer opens only YouTube's pictures
+        with mock.patch("myvideos.youtube._yt_dlp", return_value=[entry(A), about]):
+            self.assertEqual(youtube.list_tab(CHANNEL, "videos")[0]["logo"], "")
+        self.assertEqual([pages.short_number(n) for n in (0, 999, 1000, 1290, 221000, 1999999, 23726088, 2100000000)],
+                         ["0", "999", "1K", "1.2K", "221K", "1.9M", "23M", "2.1B"])
+
     def test_channel_search(self):
         answer = [{"title": "One ", "url": "https://www.youtube.com/channel/UCone", "uploader_id": "@One", "channel_follower_count": 5, "description": "a\nb"},
                   {"title": "Old", "url": "https://www.youtube.com/channel/UCold"}, {"title": "A video", "url": f"https://www.youtube.com/watch?v={A}"}]
@@ -367,13 +416,13 @@ class DetailsTest(Base):
             asked.append(vid)
             if vid == B:
                 raise youtube.YouTubeError("Sign in to confirm")
-            return 24, 1000
+            return 24, 1000, 1234567
         with self.assertLogs("crawler"):
             self.assertEqual([crawler.fill_details(self.store, details) for _ in range(3)], [True, True, False])
         library = self.store.library()
         self.assertEqual(asked, [B, A])  # recommended first, and a failure is not repeated at once
         self.assertIn(B, library)  # a failed lookup never hides a video
-        self.assertEqual((library[A].duration, library[A].published), (24, 1000))
+        self.assertEqual((library[A].duration, library[A].published, library[A].views), (24, 1000, 1234567))
 
     def test_ago(self):
         with mock.patch("myvideos.pages.time.time", return_value=100 * 86400):
@@ -776,6 +825,22 @@ class WebTest(Base):
         self.assertEqual(self.store.subscriptions(me), [two])
         self.store.remove_channels([two])
         self.assertEqual(self.store.subscriptions(me), [])
+
+    def test_logos(self):
+        self.store.save_channel(CHANNEL)
+        crawler.check_channel(self.store, self.channel(), lambda _, tab, limit=0: [entry(C, view_count=1, logo="https://yt3.ggpht.com/x")] if tab == "videos" else [],
+                              lambda url: ("image/png", b"PNG"))
+        name = self.store.library()[C].logo
+        for path in ("/", f"/watch/{C}", "/subscriptions", f"/channel?u={CHANNEL}"):
+            self.assertIn(f'src="/logo/{name}"', self.ask("GET", path).text, path)
+        self.assertIn("1 view<", self.ask("GET", "/").text)
+        reply = self.ask("GET", f"/logo/{name}")
+        self.assertEqual((reply.text, reply.headers["Content-Type"]), ("PNG", "image/png"))
+        self.assertEqual(self.ask("GET", "/logo/../x").status, 404)
+        self.assertNotEqual(self.ask("GET", f"/parent/logo/{name}").text, "PNG")
+        self.sign_in()
+        self.assertEqual(self.ask("GET", f"/parent/logo/{name}").text, "PNG")
+        self.assertIn(f"/parent/logo/{name}", self.ask("GET", "/parent/channels").text)
 
     def test_order_for_devices(self):
         two = "https://www.youtube.com/@two"
