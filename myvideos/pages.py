@@ -6,6 +6,7 @@ from html import escape as h
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from . import search
 from .rules import device_rule, for_device
 from .tasks import HOW, IDEAS, PRAISE, REPEAT, SKILLS, plant
 
@@ -71,7 +72,7 @@ def layout(body, page="", library=None, title="My Videos"):
     nav = "".join(f'<a href="{url}"{" aria-current=page" if page == name else ""}>{icon(name)}{text}</a>' for name, url, text in links)
     return _document(title, (
         f'<header><a class="logo" href="/" aria-label="My Videos home">{icon("logo")}<b>My Videos</b></a>'
-        '<form action="/"><input class="search" type="search" name="q" placeholder="Search" aria-label="Search videos" maxlength="100" autocomplete="off"></form>'
+        '<form action="/results" role="search"><input class="search" type="search" name="q" placeholder="Search" aria-label="Search videos" maxlength="100" autocomplete="off" enterkeyhint="search"><ul class="hints" hidden></ul></form>'
         f'<button class="find" aria-label="Search">{icon("search")}</button></header><nav>{nav}</nav><main>{body}</main>'), page)
 
 
@@ -218,15 +219,33 @@ def number(text, default=0):
     return int(text) if text and text.isascii() and text.isdigit() and len(text) < 9 else default
 
 
-def cards(library, query, reasons=None):
-    """Plain cards for app.js: search results, the next batch, or chosen ids."""
+def cards(library, query, reasons=None, found=None):
+    """Plain cards for app.js: the next batch, more of what a search `found`, or chosen ids."""
     if "ids" in query:
         return "".join(card(library[i]) for i in query["ids"].split(",")[:60] if i in library)
-    words, category, short = query.get("q", "").lower().split(), query.get("c", ""), "short" in query
+    category, short = query.get("c", ""), "short" in query
     start = number(query.get("from"))
-    hits = [v for v in (shorts(library) if short else library.values()) if v.short == short and category in ("", v.category)
-            and (not words or all(w in f"{v.title} {byline(v)}".lower() for w in words))]
-    return "".join(card(v, compact=short, why="" if short or words else (reasons or {}).get(v.id, "")) for v in hits[start:start + PAGE_SIZE])
+    videos = found if found is not None else shorts(library) if short else library.values()
+    hits = [v for v in videos if v.short == short and category in ("", v.category)]
+    return "".join(card(v, compact=short, why="" if short or found is not None else (reasons or {}).get(v.id, "")) for v in hits[start:start + PAGE_SIZE])
+
+
+def results(library, query, chosen, found, instead):
+    """What a search `found`, as on YouTube: the channel of that name, videos in rows, Shorts between them."""
+    words, sort = query["q"].strip(), query.get("sort", "")
+    full, short = [v for v in found if not v.short], [v for v in found if v.short]
+    chips = "".join(f'<a href="/results?{h(urlencode({"q": words, **({"sort": key} if key else {})}))}"{" aria-current=true" if key == sort else ""}>{name}</a>'
+                    for key, name in (("", "Best match"), ("new", "Newest"), ("views", "Most viewed")))
+    names, every = search.tokens(instead or words), channels(library)
+    named = [url for url, videos in every.items() if all(any(w.startswith(n) for w in search.tokens(channel_name(url, videos))) for n in names)][:3] if names else []
+    rows = "".join(channel_row(url, every[url], url in chosen) for url in named)
+    shown = list(map(card, full[:PAGE_SIZE]))
+    grid = "".join(shown[:3]) + shorts_shelf(short[:PAGE_SIZE]) + "".join(shown[3:])
+    return layout(
+        (f'<div class="chips">{chips}</div>' if found else "") + (f'<p class="instead">Showing results for <b>{h(instead)}</b></p>' if instead else "")
+        + (f'<ul class="list found">{rows}</ul>' if rows else "") + f'<div class="grid results">{grid}</div><div class="more" data-size="{PAGE_SIZE}"{"" if len(full) > PAGE_SIZE else " hidden"}></div>'
+        + ("" if found else f'<div class="none"><p class="message">No videos found for <b>{h(words)}</b></p>' + ask_box("Ask a parent to add it", words[:100]) + "</div>"),
+        "results", library, f"{words} - My Videos")
 
 
 def home(library, reasons=None):
@@ -258,6 +277,11 @@ def shorts_shelf(videos):
     return f'<section><h2>{icon("shorts")}Shorts</h2><div class="shelf">{found}</div></section>' if found else ""
 
 
+def channel_row(url, videos, subscribed):
+    name = channel_name(url, videos)
+    return f'<li>{avatar(name, videos[0].logo)}<div><a href="{channel_url(url)}"><b>{h(name)}</b><span class="dim">{count(videos)}</span></a></div>{subscribe(url, subscribed)}</li>'
+
+
 def subscriptions(library, chosen):
     """`chosen`: addresses, the newest subscription first."""
     every = channels(library)
@@ -268,8 +292,7 @@ def subscriptions(library, chosen):
     # The newest first; all of them wait on the channels' own pages
     latest = sorted((v for url in mine for v in every[url] if not v.short), key=lambda v: -v.published)[:PAGE_SIZE]
     new_shorts = [v for v in library.values() if v.short and v.source in mine][:UP_NEXT]
-    rows = "".join(f'<li>{faces_of[url]}<div><a href="{channel_url(url)}"><b>{h(names[url])}</b><span class="dim">{count(every[url])}</span></a></div>{subscribe(url, url in mine)}</li>'
-                   for url in sorted(every, key=lambda url: names[url].lower()))
+    rows = "".join(channel_row(url, every[url], url in mine) for url in sorted(every, key=lambda url: names[url].lower()))
     top = (f'<div class="faces">{faces}<a href="#all"><div class="avatar more-channels" aria-hidden="true">+</div><span>All channels</span></a></div><div class="grid">{"".join(map(card, latest))}</div>{shorts_shelf(new_shorts)}' if mine else
            message("Your favourite channels", "Subscribe to a channel, and its newest videos wait for you here.", link=False) if every else
            message("No channels yet", "Ask a parent to add some.", link=False))

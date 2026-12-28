@@ -12,9 +12,9 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-from myvideos import crawler, pages, ranking, rules, tasks, web, youtube
+from myvideos import crawler, pages, ranking, rules, search, tasks, web, youtube
 from myvideos.__main__ import import_files
 from myvideos.db import DEFAULTS, Store, Video, next_cleanup
 
@@ -360,6 +360,46 @@ class RankingTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - start, 1)
 
 
+class SearchTest(unittest.TestCase):
+    NOW = 1_790_000_000
+
+    def library(self, *titles, **more):
+        return {f"{n:011}": Video(f"{n:011}", title, "Fun", "Happy Kids", False, 60, self.NOW - n * 86400, source="c", **more) for n, title in enumerate(titles)}
+
+    def found(self, library, text, *more):
+        hits, instead = search.find(library, text, *more, now=self.NOW)
+        return [int(v.id) for v in hits], instead
+
+    def test_find(self):
+        library = self.library("Vacation at the sea", "Cats and dogs", "Cat naps", "Catching fish", "10 facts on owls", "Zebra", "\u09ac\u09bf\u09a1\u09bc\u09be\u09b2\u09c7\u09b0 \u0997\u09b2\u09cd\u09aa", "Elmo\u2019s song", "Go up", "Count to 100")
+        self.assertEqual(self.found(library, "cat"), ([2, 1, 3, 0], ""))  # the word, its plural, its beginning, inside a word
+        self.assertEqual(self.found(library, "DOGS cats!")[0], [1])
+        for text, one in (("zebra", 5), ("elmos song", 7), ("elmo's", 7), ("up", 8), ("how to go", 8), ("\u09ac\u09bf\u09a1\u09bc\u09be\u09b2", 6)):
+            self.assertEqual(self.found(library, text), ([one], ""), text)
+        self.assertEqual(self.found(library, "10")[0], [4, 9])
+        self.assertEqual(self.found(library, "zebar"), ([5], "zebra"))  # a typing mistake
+        self.assertEqual(self.found(library, "xylophone"), ([], ""))
+        self.assertEqual(self.found(library, "?!"), ([], ""))
+        self.assertEqual(len(self.found(library, "happy")[0]), 10)  # the channel's name
+        self.assertEqual(self.found(library, "cat", "new")[0], [0, 1, 2, 3])
+
+    def test_suggest(self):
+        library = self.library("Moon base | Part 1", "Moon base: the story", "Moon and stars", "How to draw a funny moose", "Moonlight")
+        self.assertEqual(search.suggest(library, "moon")[:2], ["moon", "moon base"])
+        self.assertNotIn("moon and", search.suggest(library, "Moon "))
+        self.assertEqual(search.suggest(library, "how to d"), ["how to draw a funny moose"])
+        self.assertEqual(search.suggest(library, "hap"), ["happy kids"])
+        self.assertIn("moon base", search.suggest(library, "moon ba"))
+        self.assertEqual([search.suggest(library, x) for x in ("", "!", "qqqqqq")], [[], [], []])
+
+    def test_speed(self):
+        library = self.library(*(f"Word{n % 5000} number{n} moon part{n % 700}" for n in range(20000)))
+        search.find(library, "moon")
+        start = time.perf_counter()
+        search.find(library, "moon"), search.find(library, "wrod77 moon"), search.suggest(library, "mo")
+        self.assertLess(time.perf_counter() - start, 2)
+
+
 class CleanUpTest(Base):
     """Channel videos A (old) and B (new), and C added by a parent."""
     crawl = CrawlerTest.crawl
@@ -541,6 +581,15 @@ class WebTest(Base):
         self.assertEqual(self.ask("GET", "/cards?from=-1&c=%00").status, 200)
         self.assertEqual(self.ask("GET", f"/cards?ids={A},{C},x").text.count("<a "), 1)
         self.assertEqual(self.ask("GET", "/", Host="a b<").status, 400)
+        page = self.ask("GET", "/results?q=buny").text
+        self.assertIn(A, page)
+        self.assertIn("Showing results for <b>bunny</b>", page)
+        page = self.ask("GET", "/results?q=%3Cb%3Exyz&sort=%22").text
+        self.assertIn("No videos found for <b>&lt;b&gt;xyz</b>", page)
+        self.assertNotIn("<b>xyz", page)
+        self.assertEqual(self.ask("GET", "/results?q=+").headers["Location"], "/")
+        self.assertEqual(self.ask("GET", "/?q=a%26b").headers["Location"], "/results?q=a%26b")
+        self.assertIn("bunny", json.loads(self.ask("GET", "/suggest?q=bun").text))
         self.assertEqual(self.ask("HEAD", "/").text, "")
 
     def test_video_time(self):
@@ -705,6 +754,7 @@ class WebTest(Base):
             self.assertEqual(page.status, 200)
             self.assertIn("You have watched your 1 min", page.text)
             self.assertEqual(self.ask("GET", "/cards").text, "")
+            self.assertEqual(self.ask("GET", "/suggest?q=bun").text, "[]")
             # The child asks, the parent gives time, and it does not use up the limit
             self.ask("POST", "/ask", {"text": "More time, please"})
             self.sign_in()
@@ -782,10 +832,14 @@ class WebTest(Base):
             crawler.check_channel(self.store, self.channel(), lambda _, tab, limit=0: [entry(i, title=t) for i, t in titles.items()] if tab == "videos" else [])
         self.sign_in()
         words = "\u09a7\u09b0\u09cd\u09b7\u09a3\nkill\nBunny"
+        hints = lambda: json.loads(self.ask("GET", "/suggest?q=" + quote("\u09b6\u09bf\u0995")).text)
+        self.assertTrue(hints())
         self.assertIn("would block 1 videos", self.ask("POST", "/parent/words", {"words": words, "do": "try"}).text)
         self.assertIn(C, self.store.library())
         self.ask("POST", "/parent/words", {"words": words, "do": "save"})
         self.assertEqual(set(self.store.library()), {A, B, "ddddddddddd", "eeeeeeeeeee"})  # the parent's own Bunny stays
+        self.assertEqual(hints(), [])  # what is blocked is neither suggested nor found
+        self.assertNotIn(C, self.ask("GET", "/results?q=" + quote("\u09b6\u09bf\u0995")).text)
         self.assertNotIn("iframe", self.ask("GET", f"/watch/{C}").text)
         self.assertIn(C, self.ask("GET", "/parent/videos?show=blocked").text)
         self.assertNotIn(C, self.ask("GET", "/parent/videos").text)
@@ -809,7 +863,7 @@ class WebTest(Base):
         self.ask("POST", "/parent/device", {"device": me, "name": "Grandpa", "which": "some", "channel": [CHANNEL, "https://nothing"]})
         self.assertEqual(self.store.settings()["device_lists"], {me: {"channels": [CHANNEL], "singles": False, "shorts": False, "paused": False, "words": []}})
         self.assertEqual(sees(), {C})
-        for path in ("/", "/cards", f"/cards?ids={A},{B},{C},{D}", "/cards?short=1", "/status", "/you", "/shorts", "/subscriptions", "/channel?u=" + CHANNEL):
+        for path in ("/", "/cards", f"/cards?ids={A},{B},{C},{D}", "/cards?short=1", "/status", "/you", "/shorts", "/subscriptions", "/channel?u=" + CHANNEL, "/results?q=c", "/cards?q=d", "/suggest?q=d", "/suggest?q=e"):
             page = self.ask("GET", path).text
             for hidden in (A, B, D, "eeeeeeeeeee", ">Shorts</a>"):
                 self.assertNotIn(hidden, page, path)
