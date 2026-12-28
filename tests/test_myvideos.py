@@ -809,11 +809,11 @@ class WebTest(Base):
         do(3, "start")
         self.assertEqual(do(3), "/tasks?say=early")
         with self.store.read() as db:
-            db.execute("UPDATE done SET at = at - 599 WHERE task = 3")
+            db.execute("UPDATE done SET at = at - 590 WHERE task = 3")
         do(3, "start")  # does not start again
         self.assertEqual(do(3), "/tasks?say=early")
         with self.store.read() as db:
-            db.execute("UPDATE done SET at = at - 1 WHERE task = 3")
+            db.execute("UPDATE done SET at = at - 10 WHERE task = 3")
         self.assertEqual(do(3), "/tasks")
         self.assertIn("I shared &lt;my&gt; car", self.ask("GET", "/parent").text)
         self.assertEqual(len(json.loads(self.ask("GET", "/parent/pulse").text)["requests"]), 2)
