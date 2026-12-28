@@ -20,6 +20,8 @@ ICONS = {
     "home": '<path d="M12 3 3 10.500V21h6.500v-6h5v6H21V10.500Z"/>',
     "shorts": '<path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm2.200 6v8l5.300-4Z"/>',
     "subs": '<path d="M4 6h16v2H4Zm3-4h10v2H7Zm-3 8h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Zm6 3v6l5-3Z"/>',
+    "no": '<g transform="rotate(180 12 12)"><path d="M2 10h4v11H2Zm6 11V10l5-8c1.700 0 2.500 1.200 2.200 2.700L14.300 9H20c1.300 0 2.200 1.200 1.900 2.400l-2 8A2 2 0 0 1 18 21Z"/></g>',
+    "spark": '<path d="M10 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2Zm9 10 .900 2.600 2.600.900-2.600.900L19 20l-.900-2.600-2.600-.900 2.600-.900Z"/>',
     "you": '<path d="M12 3a4.500 4.500 0 1 1 0 9 4.500 4.500 0 0 1 0-9ZM3.500 21c0-4.500 3.800-7 8.500-7s8.500 2.500 8.500 7Z"/>',
     "search": '<path d="M10.500 3a7.500 7.500 0 1 0 4.550 13.460L20 21.400 21.400 20l-4.940-4.950A7.500 7.500 0 0 0 10.500 3Zm0 2a5.500 5.500 0 1 1 0 11 5.500 5.500 0 0 1 0-11Z"/>',
     "like": '<path d="M2 10h4v11H2Zm6 11V10l5-8c1.700 0 2.500 1.200 2.200 2.700L14.300 9H20c1.300 0 2.200 1.200 1.900 2.400l-2 8A2 2 0 0 1 18 21Z"/>',
@@ -183,10 +185,11 @@ def about(v, title=True):
             f'<div>{f"<div class=title>{h(v.title)}</div>" if title else ""}<div class="dim"><span class="who">{h(v.channel or line)}</span>{f"<span>{facts(v)}</span>" if facts(v) else ""}</div></div></div>')
 
 
-def card(v, compact=False, note=False):
+def card(v, compact=False, note=False, why=""):
+    why = f'<div class="why">{icon("spark")}<span>{h(why)}</span></div>' if why else ""
     length = f"<time>{duration(v.duration)}</time>" if v.duration else ""
     return (f'<a href="/watch/{v.id}" data-id="{v.id}"><div class="pic"><img class="thumb" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" '
-            f'alt="" loading="lazy" decoding="async">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{facts(v)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
+            f'alt="" loading="lazy" decoding="async">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{facts(v)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}{why}</a>')
 
 
 def channels(library):
@@ -215,7 +218,7 @@ def number(text, default=0):
     return int(text) if text and text.isascii() and text.isdigit() and len(text) < 9 else default
 
 
-def cards(library, query):
+def cards(library, query, reasons=None):
     """Plain cards for app.js: search results, the next batch, or chosen ids."""
     if "ids" in query:
         return "".join(card(library[i]) for i in query["ids"].split(",")[:60] if i in library)
@@ -223,10 +226,11 @@ def cards(library, query):
     start = number(query.get("from"))
     hits = [v for v in (shorts(library) if short else library.values()) if v.short == short and category in ("", v.category)
             and (not words or all(w in f"{v.title} {byline(v)}".lower() for w in words))]
-    return "".join(card(v, compact=short) for v in hits[start:start + PAGE_SIZE])
+    return "".join(card(v, compact=short, why="" if short or words else (reasons or {}).get(v.id, "")) for v in hits[start:start + PAGE_SIZE])
 
 
-def home(library):
+def home(library, reasons=None):
+    """`reasons`: why some videos are in front; None when the order does not follow the child."""
     if not library:
         return layout(message("No videos yet", "Ask a parent to add some on the parent page.", link=False)
                       + '<p class="message"><a href="/parent">Parent page</a></p>', "home")
@@ -234,11 +238,12 @@ def home(library):
     chips = "".join(f'<button value="{h(c)}" aria-pressed="{"false" if c else "true"}">{h(c or "All")}</button>' for c in ["", *names])
     short_cards = cards(library, {"short": "1"})
     chosen = "".join(card(v, note=True) for v in picks(library)[:UP_NEXT])
-    chosen = f'<section class="picks"><h2>{icon("star")}Recommended for you</h2><div class="shelf">{chosen}</div></section>' if chosen else ""
+    chosen = f'<section class="picks"><h2>{icon("star")}From your parents</h2><div class="shelf">{chosen}</div></section>' if chosen else ""
+    for_you = "" if reasons is None else f'<h2>{icon("spark")}Recommended for you</h2>' + ("" if reasons else '<p class="dim learn">Watch, like or subscribe, and this page learns what you enjoy.</p>')
     # Shorts sit after the first row, as on YouTube (the grid fills the row around them)
-    first, end, rest = cards(library, {}).partition("</a>")
+    first, end, rest = cards(library, {}, reasons).partition("</a>")
     return layout(
-        f'<div class="chips">{chips}</div>{chosen}<div class="grid">{first}{end}<section class="shorts-shelf"{"" if short_cards else " hidden"}>'
+        f'<div class="chips">{chips}</div><div class="front">{chosen}<section class="again" hidden><h2>{icon("play")}Continue watching</h2><div class="shelf"></div></section>{for_you}</div><div class="grid">{first}{end}<section class="shorts-shelf"{"" if short_cards else " hidden"}>'
         f'<h2>{icon("shorts")}Shorts</h2><div class="shelf">{short_cards}</div></section>{rest}</div>'
         f'<div class="more" data-size="{PAGE_SIZE}"></div><div class="none" hidden><p class="message">No videos found</p>' + ask_box("Ask a parent to add it") + "</div>", "home", library)
 
@@ -346,12 +351,12 @@ def toggle(v, act, label, text=""):
     return f'<button data-act="{act}" data-for="{v.id}" aria-label="{label}" aria-pressed="false">{icon(act)}{text}</button>'
 
 
-def watch(v, library, origin, subscribed=()):
+def watch(v, library, origin, subscribed=(), following=None):
+    """`following`: what comes up next, or None for the same category first."""
     if v.short:
         return _shorts(v, library, origin, subscribed)
-    # Up next: recommended, then the same category, then the rest
-    others = [x for x in library.values() if x.id != v.id and not x.short]
-    others = sorted(others, key=lambda x: (-x.recommended, x.category != v.category))[:UP_NEXT]
+    others = following if following is not None else sorted((x for x in library.values() if x.id != v.id and not x.short), key=lambda x: (-x.recommended, x.category != v.category))
+    others = others[:UP_NEXT]
     owner = about(v, title=False)
     if v.source:
         owner = f'<a href="{channel_url(v.source)}">{owner}</a>'
@@ -361,6 +366,7 @@ def watch(v, library, origin, subscribed=()):
         f'{card(others[0], compact=True) if others else ""}<p role="status"></p><button>Watch again</button></div></div>'
         f'<div class="about"><h1>{h(v.title)}</h1><div class="by">{owner}{subscribe(v.source, v.source in subscribed)}</div><div class="actions">{toggle(v, "like", "Like", "Like")}'
         f'{toggle(v, "save", "Save to Watch later", "Save")}'
+        f'{toggle(v, "no", "Not for me", "Not for me")}'
         '<button class="auto" role="switch" aria-checked="false">Autoplay<span class="switch"></span></button></div></div></div>'
         f"{up_next}</div>", "watching", library, v.title)
 
