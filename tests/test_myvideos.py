@@ -330,6 +330,29 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(up_next[0].id, "00000000007")
         self.assertEqual(len(up_next), 11)
 
+    def test_time(self):
+        """What was liked at this hour or a moment ago counts more, and what no longer fits into the time left goes to the end."""
+        titles = ["Lullaby moon song", "Moon song lullaby two", "Fast race cars", "Race cars fast two"]
+        library = {f"{n:011}": Video(f"{n:011}", title, "", f"Channel{n}", False, 600 * (n + 1), self.NOW - 90 * 86400, source=str(n)) for n, title in enumerate(titles)}
+        minute = lambda ago: "".join("0123456789abcdefghijklmnopqrstuvwxyz"[(self.NOW - ago) // 60 // 36 ** n % 36] for n in (4, 3, 2, 1, 0))
+        def order(*sent, **more):
+            cookie = ".".join(f"{n:011}{letter}{minute(ago)}" for n, letter, ago in sent)
+            found, why = ranking.ranked(library, ranking.signals(cookie), [], now=self.NOW, when=ranking.times(cookie), **more)
+            return [int(i) for i in found if i not in cookie], why
+        hours = lambda n: n * 3600
+        self.assertEqual(ranking.times(f"a0____videol{minute(600)}.b0____videow.c0____videol!!!!!"), {"a0____video": (self.NOW - 600) // 60 * 60})
+        self.assertEqual(ranking.signals(f"a0____videol{minute(600)}"), [("a0____video", "l")])
+        # The same likes: at this time of day the one comes first, twelve hours later the other
+        for shift, first in ((0, 1), (12, 3)):
+            found, why = order((0, "l", hours(48 + shift)), (2, "l", hours(60 - shift)), (9, "w", hours(100)), (8, "w", hours(130)))
+            self.assertEqual(found[0], first)
+            self.assertEqual(why[f"{first:011}"], "Like what you watch at this time of day")
+        self.assertEqual(order((0, "l", hours(30)), (2, "l", 600))[0][0], 3)  # busy with cars now
+        self.assertEqual(order((0, "l", hours(30)), (2, "l", -hours(9)))[0][0], 1)  # a wrong clock changes nothing
+        self.assertEqual(order((2, "l", hours(30)), left=1300)[0], [0, 1, 3])  # cars are liked, but the other one takes 40 minutes
+        self.assertEqual(order(left=1300), ([0, 1, 2, 3], {}))
+        self.assertEqual([int(v.id) for v in ranking.related(library["00000000002"], library, ranking.topics(library), left=1300)][-1], 3)
+
     def test_speed(self):
         library = {f"{n:011}": Video(f"{n:011}", "T", f"{n % 9}", "C", False, 60, self.NOW - n * 600, source=str(n % 80)) for n in range(20000)}
         start = time.perf_counter()

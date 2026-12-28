@@ -10,7 +10,7 @@ let db = {};
 try { db = JSON.parse(read("myvideos")) || {}; } catch { /* damaged: start again */ }
 const record = (id) => (db[id] ??= {});
 // The newest signals go along with each request, so that the server can sort for this child without remembering anything.
-// Each is a video and a letter: not for me, liked, saved, seen again and again, done, watched, or opened and soon left (see ranking.py)
+// Each is a video, a letter and the minute it happened: not for me, liked, saved, seen again and again, done, watched, or opened and soon left (see ranking.py)
 const partly = (v) => v.t > Math.min(v.d * 0.3, 120); // less than this means: opened and soon left
 function share() {
   const latest = (v) => Math.max(v.no || 0, v.like || 0, v.save || 0, v.done || 0, v.at || 0);
@@ -19,7 +19,8 @@ function share() {
   // Watched Shorts only tell what was seen. They are many, so they must not push out what says more
   const passing = (id) => db[id].short && !db[id].like && !db[id].save && !db[id].no;
   const sent = [...ids.filter((id) => !passing(id)).slice(0, 45), ...ids.filter(passing).slice(0, 15)];
-  document.cookie = `taste=${sent.map((id) => id + letter(db[id])).join(".")}; path=/; max-age=31536000; samesite=lax`;
+  const minute = (v) => (v.short && !v.like && !v.save ? "" : Math.floor(latest(v) / 60000).toString(36));
+  document.cookie = `taste=${sent.map((id) => id + letter(db[id]) + minute(db[id])).join(".")}; path=/; max-age=31536000; samesite=lax`;
 }
 const store = () => { write("myvideos", JSON.stringify(db)); share(); };
 share();

@@ -138,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         """What this device may see. Devices of parents see everything."""
         return self.store.library() if rules.is_parent(self.settings, self.viewer) else self.store.library_for(self.viewer)
 
-    def in_order(self, library):
+    def in_order(self, library, left):
         """(the library, why some are in front) as this device likes it. The order holds until Home is opened anew, so that
         scrolling and swiping go on where they were, also after a look at another tab."""
         if not self.settings["ranking"]:
@@ -150,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             except (KeyError, CookieError):
                 sent = ""
             shown = dict(last["shown"]) if last else {}
-            library, reasons = ranking.ranked(library, ranking.signals(sent), self.store.subscriptions(self.viewer), shown)
+            library, reasons = ranking.ranked(library, ranking.signals(sent), self.store.subscriptions(self.viewer), shown, when=ranking.times(sent), left=left)
             if reasons:
                 for vid in [i for i, v in library.items() if not v.short][:8]:
                     shown[vid] = shown.get(vid, 0) + 1
@@ -239,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(self.status(is_open, left)), kind="application/json")
         if not is_open:
             return self.send("" if route == "/cards" else pages.closed(rules.for_device(self.settings, self.viewer), limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons(), library=self.library()))
-        library, reasons = self.in_order(self.library())
+        library, reasons = self.in_order(self.library(), left)
         if route == "/":
             # Going back shows the kept copy at once; app.js then asks whether videos are still open. Other visits fetch it anew
             return self.send(pages.home(library, reasons), cache="private, no-cache")
@@ -262,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("/watch/"):
             video = library.get(route.removeprefix("/watch/"))
             if video:
-                following = None if reasons is None or video.short else ranking.related(video, library, ranking.topics(self.library()))
+                following = None if reasons is None or video.short else ranking.related(video, library, ranking.topics(self.library()), left)
                 return self.send(pages.watch(video, library, f"{self.scheme}://{self.host}", self.store.subscriptions(self.viewer), following))
         return self.not_found(library)
 

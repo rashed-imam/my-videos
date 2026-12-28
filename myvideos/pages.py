@@ -885,7 +885,7 @@ def parent_settings(s, client, certificate, notice, bad):
         '<h1>Settings</h1><form method="post" action="/parent/settings" class="stack"><fieldset><legend>New channel videos</legend>'
         f'{tick("review_new", s["review_new"], "Ask me before showing new videos")}</fieldset><fieldset><legend>Order of videos</legend>'
         f'{tick("ranking", s["ranking"], "Show each child first what they like")}'
-        '<p class="dim">From what they watch, like and subscribe to, and only among the videos you allow. The device remembers this, not My Videos. '
+        '<p class="dim">From what they watch, like and subscribe to, the time of day and the time left, and only among the videos you allow. The device remembers this, not My Videos. '
         'Off: channels simply take turns, the newest videos first.</p></fieldset>'
         '<fieldset><legend>Devices that are never filtered</legend>'
         f'<label>IP addresses, one per line<textarea name="parent_ips" rows="3">{h(chr(10).join(s["parent_ips"]))}</textarea></label>'
