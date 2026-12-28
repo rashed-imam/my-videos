@@ -1,0 +1,13 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    # A branch of this repository is tested when it is pushed; a pull request from a fork is tested here
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-22.04  # its Python 3.10 is the oldest one that install.sh accepts
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover tests
+      - run: node --check myvideos/static/loading.js && node --check myvideos/static/app.js && node --check myvideos/static/parent.js

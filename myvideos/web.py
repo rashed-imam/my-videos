@@ -34,7 +34,6 @@ MAX_CLIP = 40_000_000
 CLIP = re.compile(r"(audio|video)/[\w.+-]{1,40}")  # never a type that a browser would run as a page
 CANNOT_PLAY = (100, 101, 150)  # player errors: removed, or not allowed outside YouTube
 SAMPLE = Path(__file__).with_name("sample.mp4")  # a short video message for trying the reminders
-STATIC = {p.name: p.read_bytes() for p in (Path(__file__).parent / "static").iterdir()}
 TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
 HOST = re.compile(r"[A-Za-z0-9.\-]+(:\d+)?|\[[0-9a-fA-F:]+\](:\d+)?")
 HEADERS = {
@@ -185,8 +184,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.gate(), 200 if wants_page else 403)
         if route.startswith("/static/"):
             name = route.removeprefix("/static/")
-            if name in STATIC:
-                return self.send(STATIC[name], kind=TYPES[Path(name).suffix], cache="public, max-age=31536000, immutable")
+            if name in pages.STATIC:
+                return self.send(pages.STATIC[name], kind=TYPES[Path(name).suffix], cache="public, max-age=31536000, immutable")
             return self.not_found()
         if route in ("/favicon.svg", "/favicon.ico"):
             return self.send(pages.FAVICON, kind="image/svg+xml", cache="public, max-age=86400")

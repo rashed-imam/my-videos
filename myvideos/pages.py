@@ -1,13 +1,17 @@
 """HTML for the children's page and the parent page. Every value from outside goes through h()."""
+import hashlib
 import json
 import time
 from html import escape as h
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from . import __version__
 from .rules import device_rule, for_device
 from .tasks import HOW, IDEAS, PRAISE, REPEAT, SKILLS, plant
 
+STATIC = {p.name: p.read_bytes() for p in (Path(__file__).parent / "static").iterdir()}
+# Browsers keep these files until their address changes, so the address follows from what is in them
+EDITION = hashlib.sha256(b"".join(STATIC[name] for name in sorted(STATIC))).hexdigest()[:10]
 NOCOOKIE = "https://www.youtube-nocookie.com"
 PAGE_SIZE, UP_NEXT = 40, 20
 DOT = " \u00b7 "
@@ -48,7 +52,7 @@ def _document(title, body, page, scripts="app.js"):
         '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My Videos">'
         f'<title>{h(title)}</title><link rel="icon" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest">'
         f'<link rel="preconnect" href="https://i.ytimg.com"><link rel="preconnect" href="{NOCOOKIE}">'
-        f'<link rel="stylesheet" href="/static/app.css?v={__version__}"><script src="/static/loading.js?v={__version__}" defer blocking="render"></script><script src="/static/{scripts}?v={__version__}" defer blocking="render"></script>'
+        f'<link rel="stylesheet" href="/static/app.css?v={EDITION}"><script src="/static/loading.js?v={EDITION}" defer blocking="render"></script><script src="/static/{scripts}?v={EDITION}" defer blocking="render"></script>'
         f'</head><body class="{page}" data-page="{page}">{body}</body></html>')
 
 
