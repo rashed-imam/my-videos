@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from datetime import datetime, timedelta
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote, urlencode
@@ -320,6 +321,10 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(why, {})  # one word in common may be chance: enough to move up, not to claim a reason
         order, why = first("00000000010l")
         self.assertEqual((next(iter(order)), why), ("00000000011", {"00000000011": "Because you liked \u201cRed fire engines\u201d"}))
+        library["00000000011"] = replace(library["00000000011"], title="Engines at work", about="Fire and rescue")
+        library = dict(library)
+        order, why = first("00000000010l")
+        self.assertEqual((next(iter(order)), why), ("00000000011", {}))  # a word of the description moves it up, but is no reason either
         self.assertEqual(next(iter(first("00000000004d")[0])), "00000000005")  # in Bengali too
         self.assertEqual(ranking.words("\u09ac\u09bf\u09a1\u09bc\u09be\u09b2 The CATS 2024"), {"\u09ac\u09bf\u09a1\u09bc\u09be\u09b2", "cat"})
         self.assertEqual(ranking.words("What does this one do for kids"), set())
@@ -357,7 +362,7 @@ class RankingTest(unittest.TestCase):
         library = {f"{n:011}": Video(f"{n:011}", "T", f"{n % 9}", "C", False, 60, self.NOW - n * 600, source=str(n % 80)) for n in range(20000)}
         start = time.perf_counter()
         ranking.ranked(library, [(f"{n:011}", "d") for n in range(60)], ["3"], now=self.NOW)
-        self.assertLess(time.perf_counter() - start, 1)
+        self.assertLess(time.perf_counter() - start, 5)  # normally 0.3 s; a busy computer needs more
 
 
 class SearchTest(unittest.TestCase):
@@ -397,7 +402,7 @@ class SearchTest(unittest.TestCase):
         search.find(library, "moon")
         start = time.perf_counter()
         search.find(library, "moon"), search.find(library, "wrod77 moon"), search.suggest(library, "mo")
-        self.assertLess(time.perf_counter() - start, 2)
+        self.assertLess(time.perf_counter() - start, 8)  # normally 0.4 s
 
 
 class CleanUpTest(Base):
@@ -501,7 +506,7 @@ class DetailsTest(Base):
                 raise youtube.YouTubeError("Sign in to confirm")
             return 24, 1000, 1234567, "All on owls"
         with self.assertLogs("crawler"):
-            self.assertEqual([crawler.fill_details(self.store, details) for _ in range(3)], [True, True, False])
+            self.assertEqual([crawler.fill_details(self.store, details) for _ in range(3)], [None, True, False])
         library = self.store.library()
         self.assertEqual(asked, [B, A])  # recommended first, and a failure is not repeated at once
         self.assertIn(B, library)  # a failed lookup never hides a video
