@@ -8,8 +8,20 @@ const read = (key) => { try { return localStorage.getItem(key); } catch { return
 const write = (key, value) => { try { localStorage.setItem(key, value); } catch { /* storage full or off */ } };
 let db = {};
 try { db = JSON.parse(read("myvideos")) || {}; } catch { /* damaged: start again */ }
-const store = () => write("myvideos", JSON.stringify(db));
 const record = (id) => (db[id] ??= {});
+// The newest signals go along with each request, so that the server can sort for this child without remembering anything.
+// Each is a video and a letter: liked, saved, done, watched, or opened and soon left (see ranking.py)
+function share() {
+  const latest = (v) => Math.max(v.like || 0, v.save || 0, v.done || 0, v.at || 0);
+  const letter = (v) => (v.like ? "l" : v.save ? "s" : v.done ? "d" : v.t === 0 || v.t > Math.min(v.d * 0.3, 120) ? "w" : "o");
+  const ids = Object.keys(db).filter((id) => /^[\w-]{11}$/.test(id) && latest(db[id])).sort((a, b) => latest(db[b]) - latest(db[a]));
+  // Watched Shorts only tell what was seen. They are many, so they must not push out what says more
+  const passing = (id) => db[id].short && !db[id].like && !db[id].save;
+  const sent = [...ids.filter((id) => !passing(id)).slice(0, 45), ...ids.filter(passing).slice(0, 15)];
+  document.cookie = `taste=${sent.map((id) => id + letter(db[id])).join(".")}; path=/; max-age=31536000; samesite=lax`;
+}
+const store = () => { write("myvideos", JSON.stringify(db)); share(); };
+share();
 
 const getText = async (url) => {
   const reply = await fetch(url);
@@ -249,7 +261,11 @@ function startHome() {
     try {
       const videos = await get({ from });
       if (mine !== run) return;
-      grid.insertAdjacentHTML("beforeend", videos);
+      const box = document.createElement("template");
+      box.innerHTML = videos;
+      const here = new Set($$(":scope > a", grid).map((card) => card.dataset.id));
+      $$("a", box.content).forEach((card) => { if (here.has(card.dataset.id)) card.remove(); }); // the order can change in between
+      grid.append(box.content);
       from += size;
       more.hidden = !videos;
       decorate();
@@ -264,8 +280,7 @@ function startHome() {
     clearTimeout(wait);
     settle();
     const kept = { category, from, q: search.value, y: scrollY, more: more.hidden, none: none.hidden, shelf: shelf.hidden, picks: picks?.hidden };
-    // The first batch comes with the page anyway
-    if (from > size || category || search.value.trim()) Object.assign(kept, { grid: grid.innerHTML });
+    kept.grid = grid.innerHTML; // a new copy of the page may be in another order
     try { sessionStorage.setItem("home", JSON.stringify(kept)); } catch { sessionStorage.removeItem("home"); }
   });
   function comeBack() {
@@ -355,7 +370,7 @@ function startPlayer({ onState, onError, loops }) {
     if (typeof now === "number" && now !== state) {
       state = now;
       if (state === 1) here();
-      if (state === 1) { item.at = Date.now(); beat(); }
+      if (state === 1) { item.at = Date.now(); if (loops) item.short = 1; beat(); }
       onState(state);
       store();
       if (state === 0) finished();
@@ -369,7 +384,7 @@ function startPlayer({ onState, onError, loops }) {
   });
   addEventListener("pagehide", store);
   // One view, for the parents' clean-up; a Short that repeats by itself counts once
-  const finished = () => { if (!seen) { seen = true; fetch("/watched", { method: "POST", keepalive: true, body: new URLSearchParams({ id, done: 1 }) }).catch(() => {}); } };
+  const finished = () => { if (!seen) { seen = true; item.done = Date.now(); store(); fetch("/watched", { method: "POST", keepalive: true, body: new URLSearchParams({ id, done: 1 }) }).catch(() => {}); } };
   // Tells the server that a video is playing: for the daily limit and, if parents want it, the report
   const beat = () => { if (state === 1) fetch("/watched", { method: "POST", body: new URLSearchParams({ id }) }).then(checkTime, () => {}); };
   setInterval(beat, 20000);

@@ -839,7 +839,11 @@ def parent_settings(s, client, certificate, notice, bad):
     download = ' <a href="/certificate">Download the certificate</a>' if certificate else ""
     return _parent(
         '<h1>Settings</h1><form method="post" action="/parent/settings" class="stack"><fieldset><legend>New channel videos</legend>'
-        f'{tick("review_new", s["review_new"], "Ask me before showing new videos")}</fieldset><fieldset><legend>Devices that are never filtered</legend>'
+        f'{tick("review_new", s["review_new"], "Ask me before showing new videos")}</fieldset><fieldset><legend>Order of videos</legend>'
+        f'{tick("ranking", s["ranking"], "Show each child first what they like")}'
+        '<p class="dim">From what they watch, like and subscribe to, and only among the videos you allow. The device remembers this, not My Videos. '
+        'Off: channels simply take turns, the newest videos first.</p></fieldset>'
+        '<fieldset><legend>Devices that are never filtered</legend>'
         f'<label>IP addresses, one per line<textarea name="parent_ips" rows="3">{h(chr(10).join(s["parent_ips"]))}</textarea></label>'
         f'<p class="dim">This device is {h(client)}. Reserve a fixed address for it in your router first.</p></fieldset><fieldset><legend>Strict mode</legend>'
         f'{tick("strict", s["strict"], "Check every video ID in the player on the network")}'

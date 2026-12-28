@@ -1,6 +1,6 @@
 # My Videos
 
-A private video page for children that plays **only what their parents allow**. No recommendations, no comments, no endless feed: just the YouTube videos and channels you picked, on your own computer or server.
+A private video page for children that plays **only what their parents allow**. No comments, and no suggestions from YouTube: just the videos and channels you picked, on your own computer or server.
 
 - **Children** get a simple page or Android app with Home, Shorts, search and "Up next", all from your list.
 - **Parents** get a password-protected page for choosing channels, setting time limits and seeing what is going on.
@@ -14,6 +14,7 @@ A private video page for children that plays **only what their parents allow**. 
 |---|---|
 | **Choose** | Find channels by name, paste links, or load a list from a text file, CSV or GitHub. Sort them into categories. |
 | **Subscribe** | Children subscribe to the channels they like best, among those you allow, and find their newest videos in one place. |
+| **Suggest** | Each device sees first what its child likes, always from your list. |
 | **Limit** | Minutes a day for each device, video hours, a pause button, extra time. |
 | **Per device** | Own channels, Shorts on or off, own blocked words, daily limit, hours and pause for each phone or tablet. |
 | **Remind** | Messages before time runs out, also in your own recorded voice. |
@@ -74,6 +75,17 @@ and a message slides in on every open page or app within about 20 seconds. **Rec
 Under **Subscriptions** a child sees every channel this device may show and subscribes to favourites. Their newest videos are then on one page, the newest first.
 **Subscribe** is also under each video and Short, and a tap on the channel's name opens the channel with all of its videos.
 Subscriptions belong to a device and never add a channel: only you do that. A new family code starts with none outside your home.
+
+## What a child sees first
+
+Home, Shorts and Up next put forward what this child likes. They learn from what was watched to the end, liked, saved or soon left, and from subscriptions.
+
+- **Only your list.** It changes the order and never adds a video. What you recommend yourself still stands on top.
+- **Always a mix.** Other channels keep their turn, new videos go up, and what was already seen steps back.
+- **Shorts** do not count for being watched, because they repeat by themselves. Only a like does, so watching many does not bring more of the same.
+- **Private.** The device itself picks the newest 60 signs of this and sends them along when it opens a page. My Videos sorts with them and stores nothing.
+
+Turn it off under **Settings > Order of videos**: channels then simply take turns, the newest videos first.
 
 ## Tasks that help children grow
 

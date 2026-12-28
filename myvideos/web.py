@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import pages, rules, tasks
+from . import pages, ranking, rules, tasks
 from .db import DEFAULTS, Store, day, next_cleanup
 from .youtube import VIDEO_ID, YouTubeError, find_channels, read_github, read_list
 
@@ -81,6 +81,7 @@ class Handler(BaseHTTPRequestHandler):
     store: Store
     attempts: Attempts
     guesses: Attempts  # of coupon codes
+    orders: dict  # {device: video ids as it saw them last}
 
     # Plumbing ---------------------------------------------------------------
 
@@ -136,6 +137,24 @@ class Handler(BaseHTTPRequestHandler):
     def library(self):
         """What this device may see. Devices of parents see everything."""
         return self.store.library() if rules.is_parent(self.settings, self.viewer) else self.store.library_for(self.viewer)
+
+    def in_order(self, library):
+        """The library as this device likes it. The order holds until Home is opened anew, so that
+        scrolling and swiping go on where they were, also after a look at another tab."""
+        if not self.settings["ranking"]:
+            return library
+        order = None if self.route == "/" else self.orders.get(self.viewer)
+        if order is None:
+            try:
+                sent = SimpleCookie(self.headers.get("Cookie", ""))["taste"].value
+            except (KeyError, CookieError):
+                sent = ""
+            library = ranking.ranked(library, ranking.signals(sent), self.store.subscriptions(self.viewer))
+            while len(self.orders) >= 50:  # the memory of a small server
+                self.orders.pop(next(iter(self.orders), None), None)
+            self.orders[self.viewer] = list(library)
+            return library
+        return {**{i: library[i] for i in order if i in library}, **library}
 
     def enter(self, code, title=""):
         if not self.attempts.start(self.client):
@@ -214,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(self.status(is_open, left)), kind="application/json")
         if not is_open:
             return self.send("" if route == "/cards" else pages.closed(rules.for_device(self.settings, self.viewer), limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons(), library=self.library()))
-        library = self.library()
+        library = self.in_order(self.library())
         if route == "/":
             # Going back shows the kept copy at once; app.js then asks whether videos are still open. Other visits fetch it anew
             return self.send(pages.home(library), cache="private, no-cache")
@@ -231,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.subscriptions(library, self.store.subscriptions(self.viewer)))
         if route == "/channel":
             url = self.query.get("u", "")
-            if videos := pages.channels(library).get(url):
+            if videos := pages.channels(self.library()).get(url):  # by date, not by taste
                 return self.send(pages.channel(url, videos, url in self.store.subscriptions(self.viewer), pages.number(self.query.get("from")), library))
             return self.not_found(library)
         if route.startswith("/watch/"):
@@ -852,7 +871,7 @@ class Handler(BaseHTTPRequestHandler):
                 addresses.append(str(ipaddress.ip_address(text)))
             except ValueError:
                 return self.back("/parent/settings", f"Not an IP address: {text[:40]}", bad=True)
-        self.store.save_settings(parent_ips=addresses, strict="strict" in form, review_new="review_new" in form)
+        self.store.save_settings(parent_ips=addresses, strict="strict" in form, ranking="ranking" in form, review_new="review_new" in form)
         self.back("/parent/settings", "Settings saved.")
 
     def password(self, form, field):
@@ -888,7 +907,7 @@ def at_home(address):
 def make_server(store, port=PORT, address=""):
     if not store.settings()["device_secret"]:
         store.new_family_code()
-    return Server((address, port), type("BoundHandler", (Handler,), {"store": store, "attempts": Attempts(), "guesses": Attempts()}))
+    return Server((address, port), type("BoundHandler", (Handler,), {"store": store, "attempts": Attempts(), "guesses": Attempts(), "orders": {}}))
 
 
 def run():

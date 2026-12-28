@@ -14,9 +14,9 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from myvideos import crawler, pages, rules, tasks, web, youtube
+from myvideos import crawler, pages, ranking, rules, tasks, web, youtube
 from myvideos.__main__ import import_files
-from myvideos.db import DEFAULTS, Store, next_cleanup
+from myvideos.db import DEFAULTS, Store, Video, next_cleanup
 
 A, B, C = "aqz-KE-bpKQ", "jNQXAC9IVRw", "bbbbbbbbbbb"
 CHANNEL = "https://www.youtube.com/@one"
@@ -221,6 +221,51 @@ class CrawlerTest(Base):
             self.store.save_channel(url)
             self.crawl([entry(f"{n}{m}aaaaaaaaa") for m in (2, 1)], url=url)
         self.assertEqual([i[:2] for i in self.store.library()], ["22", "12", "21", "11"])
+
+
+class RankingTest(unittest.TestCase):
+    NOW = 1_800_000_000
+
+    def library(self):
+        """Four channels with ten videos and ten Shorts each, in the order in which the page shows them without signals."""
+        found = {}
+        for short in (False, True):
+            for n in range(10):
+                for c in "abcd":
+                    vid = f"{c}{n}{'short' if short else 'video':>9}".replace(" ", "_")
+                    found[vid] = Video(vid, vid, "Science" if c in "ab" else "Art", c.upper(), short, 60, self.NOW - n * 86400, source=c)
+        return found
+
+    def first(self, sent="", subscribed=(), short=False, count=8):
+        order = ranking.ranked(self.library(), ranking.signals(sent), subscribed, self.NOW)
+        self.assertEqual(set(order), set(self.library()))  # it sorts, it never adds or hides
+        return [v.id for v in order.values() if v.short == short][:count]
+
+    def test_order(self):
+        everything = list(self.library())
+        self.assertEqual(list(ranking.ranked(self.library(), [], [])), everything)
+        self.assertEqual(ranking.signals("x.<script>.____________l.a0____videoz."), [])
+        self.assertEqual(ranking.signals("a0____videol"), [("a0____video", "l")])
+        c = [vid for vid in self.first("c5____videol.c4____videod")]
+        self.assertEqual(c[0][0], "c")
+        self.assertGreater(sum(v[0] == "c" for v in c), 2)  # more of it, but not only that
+        self.assertGreater(len({v[0] for v in c}), 2)
+        self.assertEqual(self.first(subscribed=["d"])[0][0], "d")
+        self.assertNotIn("c0____video", self.first("c0____videod"))  # seen: something new comes first
+        self.assertNotEqual(self.first("c0____videol")[0], "c0____video")  # also when it was liked
+        # The other channel of the same category comes before the rest
+        places = self.first("a9____videol", count=40)
+        self.assertLess(places.index("b0____video"), places.index("c0____video"))
+        self.assertEqual(self.first("a9____videoo")[0][0] == "a", False)  # soon left: rather something else
+        # Shorts repeat by themselves, so watching them does not call for more of the same
+        self.assertEqual(self.first("c9____shortw.c8____shortd"), everything[:8])
+        self.assertEqual(self.first("c9____shortl", short=True)[0][0], "c")
+
+    def test_speed(self):
+        library = {f"{n:011}": Video(f"{n:011}", "T", f"{n % 9}", "C", False, 60, self.NOW - n * 600, source=str(n % 80)) for n in range(20000)}
+        start = time.perf_counter()
+        ranking.ranked(library, [(f"{n:011}", "d") for n in range(60)], ["3"], self.NOW)
+        self.assertLess(time.perf_counter() - start, 1)
 
 
 class CleanUpTest(Base):
@@ -714,6 +759,33 @@ class WebTest(Base):
         self.assertEqual(self.store.subscriptions(me), [two])
         self.store.remove_channels([two])
         self.assertEqual(self.store.subscriptions(me), [])
+
+    def test_order_for_devices(self):
+        two = "https://www.youtube.com/@two"
+        with self.store.write() as db:
+            db.executemany("INSERT INTO channels (url) VALUES (?)", [(CHANNEL,), (two,)])
+            db.executemany("INSERT INTO videos (id, title, channel, source, seq) VALUES (?1, ?1, ?2, ?3, ?4)",
+                           [(f"{name}{n:08}", name, url, 100 + n) for n in range(60) for name, url in (("one", CHANNEL), ("two", two))])
+        ids = lambda path, cookie="": [part[:11] for part in self.ask("GET", path, Cookie=cookie).text.split('data-id="')[1:]]
+        plain, liked = ids("/"), "taste=two00000003l.two00000004d"
+        self.assertEqual(ids("/", "taste=%00;"), plain)
+        mine = ids("/", liked)
+        self.assertGreater(sum(i[:3] == "two" for i in mine[:10]), sum(i[:3] == "two" for i in plain[:10]))
+        # Scrolling goes on in the same order, whatever was watched or opened meanwhile
+        self.ask("GET", "/subscriptions", Cookie="taste=one00000003l")
+        rest = [i for start in (40, 80, 120) for i in ids(f"/cards?from={start}", "taste=one00000003l")]
+        full = [i for i in mine if i != B]
+        self.assertEqual(len(full + rest), len(set(full + rest)))
+        self.assertEqual(set(full + rest), set(self.store.library()) - {B})
+        # Only what the device may see, also when it was removed in between
+        self.store.set_state([rest[0]], "hidden")
+        self.assertNotIn(rest[0], ids("/cards?from=40", liked))
+        self.store.save_settings(device_lists={"127.0.0.1": {"channels": [CHANNEL], "singles": False, "shorts": False}})
+        self.assertEqual({i[:3] for i in ids("/", liked)}, {"one"})
+        with self.store.read() as db:  # what it likes is not kept
+            self.assertNotIn("two00000003", " ".join(str(tuple(r)) for table in ("watched", "subs", "settings") for r in db.execute(f"SELECT * FROM {table}")))
+        self.store.save_settings(ranking=False, device_lists={})
+        self.assertEqual(ids("/", liked), ids("/"))
 
     def test_rules_for_devices(self):
         me, other = "127.0.0.1", "10.0.0.9"
