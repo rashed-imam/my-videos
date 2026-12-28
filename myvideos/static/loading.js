@@ -50,6 +50,7 @@ const SHAPES = {
   "/": () => `<div class="grid">${bones(6)}</div>`,
   "/you": () => `<div class="shelf">${bones(4)}</div><div class="shelf">${bones(4)}</div>`,
   "/tasks": () => `<div class="task-page"><div class="bone"><div class="pic top"></div></div>${bars(5)}</div>`,
+  "/parent": () => `<div class="tiles">${'<div class="bone"><div class="pic tile"></div></div>'.repeat(4)}</div>${bars(5)}`,
 };
 
 // A tab lights up at once; if its page takes a moment, its shapes stand in for it

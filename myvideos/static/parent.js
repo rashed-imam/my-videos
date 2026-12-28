@@ -69,6 +69,7 @@ async function pulse() {
   try {
     const { requests } = await (await fetch("/parent/pulse")).json();
     document.title = requests.length ? `(${requests.length}) Parent page` : "Parent page";
+    document.querySelector(".tabs a").dataset.waiting = requests.length || "";
     const fresh = known && requests.some((id) => !known.includes(id));
     known = requests;
     const writing = [...document.querySelectorAll("input:not([type=hidden]), textarea")].some((box) => box.value !== box.defaultValue);

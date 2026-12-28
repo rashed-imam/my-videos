@@ -621,6 +621,23 @@ class WebTest(Base):
         self.assertNotIn("Bunny", self.ask("GET", "/parent/report").text)
         self.assertEqual(self.store.used_today("127.0.0.1"), 360)  # the limit still knows
 
+    def test_dashboard(self):
+        self.store.add_time("10.0.0.9", "", 1500)
+        self.store.add_time("10.0.0.8", "", 300)
+        self.store.save_settings(device_names={"10.0.0.9": "<i>Tablet"})
+        self.store.ask("10.0.0.9", "Dinosaurs")
+        self.sign_in()
+        page = self.ask("GET", "/parent").text
+        for text in ("30 min</b>", "&lt;i&gt;Tablet, 10.0.0.8", 'class="tile call" href="#asked"', 'id="asked"', 'class="bars"', "/parent/device?of=10.0.0.9"):
+            self.assertIn(text, page)
+        self.assertNotIn("Favourite channels", page)  # only with the watch report
+        self.assertNotIn(" style=", page)
+        self.store.save_settings(report=True)
+        self.store.add_time("10.0.0.9", A, 60)
+        self.assertIn("Favourite channels", self.ask("GET", "/parent").text)
+        self.store.close_request(self.store.requests()[0]["id"])
+        self.assertIn("All answered", self.ask("GET", "/parent").text)
+
     def test_blocked_words(self):
         self.store.save_channel(CHANNEL)
         titles = {C: "\u09b6\u09bf\u0995\u09cd\u09b7\u09be\u09b0\u09cd\u09a5\u09c0\u0995\u09c7 \u09a7/\u09b0\u09cd\u09b7/\u09a3", "ddddddddddd": "\u09a7\u09be\u09b0\u09a3 \u0995\u09b0\u09be", "eeeeeeeeeee": "Good skills"}

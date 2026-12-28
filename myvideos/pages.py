@@ -27,6 +27,10 @@ ICONS = {
     "tasks": '<path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm5.500 13.500 7.500-7.500-1.500-1.500-6 6-3-3L6 12Z"/>',
     "play": '<path d="M7 4v16l13-8Z"/>',
     "up": '<path d="m12 7-8 8 1.500 1.500L12 10l6.500 6.500L20 15Z"/>',
+    "channels": '<path d="M3 5h18v11H3Zm2 2v7h14V7Zm2 11h10v2H7Z"/>',
+    "devices": '<path d="M3 4h16v3h-2V6H5v9h6v2H3Zm10 5h8a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1Zm1 2v7h6v-7Z"/>',
+    "report": '<path d="M4 11h4v9H4Zm6-7h4v16h-4Zm6 10h4v6h-4Z"/>',
+    "settings": '<path fill-rule="evenodd" d="M10 2h4l.6 2.700 1.700 1 2.600-.800 2 3.400-2 1.900v2l2 1.900-2 3.400-2.600-.800-1.700 1L14 22h-4l-.600-2.700-1.700-1-2.600.800-2-3.400 2-1.900v-2l-2-1.900 2-3.400 2.600.800 1.700-1ZM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7Z"/>',
     "down": '<path d="m12 17 8-8-1.500-1.500L12 14 5.500 7.500 4 9Z"/>',
 }
 
@@ -300,8 +304,12 @@ def _shorts(v, library, origin):
 # Parent pages ---------------------------------------------------------------
 
 def _parent(body, tab="", notice="", bad=False):
-    tabs = [("", "Home"), ("videos", "Videos"), ("channels", "Channels"), ("devices", "Devices"), ("tasks", "Tasks"), ("time", "Time"), ("report", "Report"), ("settings", "Settings")]
-    nav = "".join(f'<a href="/parent{"/" + t if t else ""}"{" aria-current=page" if t == tab else ""}>{name}</a>' for t, name in tabs)
+    # Beside the page on a computer, above it on a phone, where the names of the groups are left out
+    groups = {"": [("", "Dashboard", "home")], "Watching": [("videos", "Videos", "play"), ("channels", "Channels", "channels")],
+              "Family": [("devices", "Devices", "devices"), ("tasks", "Tasks", "tasks"), ("time", "Time", "save")],
+              "Overview": [("report", "Report", "report"), ("settings", "Settings", "settings")]}
+    nav = "".join((f"<b>{group}</b>" if group else "") + "".join(
+        f'<a href="/parent{"/" + t if t else ""}"{" aria-current=page" if t == tab else ""}>{icon(picture)}{name}</a>' for t, name, picture in tabs) for group, tabs in groups.items())
     note = f'<p class="notice{" bad" if bad else ""}" role="status">{h(notice)}</p>' if notice else ""
     return _document("Parent page", (
         f'<header><a class="logo" href="/">{icon("logo")}<b>Parent page</b></a>'
@@ -387,7 +395,20 @@ def parent_tasks(tasks, sent, stars, week, devices, notice, bad):
         '<p><a href="/parent/rewards">Paper coupons</a> with a code still work too.</p>', "tasks", notice, bad)
 
 
-def parent_home(data, s, devices, requests, sent, notice, bad):
+def _favourites(channels):
+    most = channels[0]["seconds"] if channels else 0
+    return "".join(f'<li><div><b>{h(c["name"])}</b><span class="dim">{spoken(c["seconds"])}</span><progress max="{most or 1}" value="{c["seconds"]}"></progress></div></li>' for c in channels)
+
+
+def _tile(label, value, detail, url, call=False):
+    return f'<a class="tile{" call" if call else ""}" href="{url}"><span>{label}</span><b>{value}</b><span class="dim">{detail}</span></a>'
+
+
+def _box(title, inside, id=""):
+    return f'<section class="box" id="{id}"><h2>{title}</h2>{inside}</section>'.replace(' id=""', "", 1) if inside else ""
+
+
+def parent_home(data, week, s, devices, requests, sent, notice, bad):
     now = time.time()
     extra = s["bonus_until"] > now
     if s["paused"]:
@@ -411,7 +432,7 @@ def parent_home(data, s, devices, requests, sent, notice, bad):
            f'<a href="https://www.youtube.com/results?{h(urlencode({"search_query": r["text"]}))}" target="_blank" rel="noopener noreferrer">Find on YouTube</a>')
         + _button("/parent/request", "Done", id=r["id"]) + "</li>" for r in requests)
     asked = _sent(sent, s["device_names"], "home") + asked
-    asked = f'<h2>Your children ask</h2><ul class="list">{asked}</ul>' if asked else ""
+    asked = _box("Your children ask", asked and f'<ul class="list">{asked}</ul>', "asked")
 
     todo = [(data["pending"], "waiting for your approval", "/parent/videos?show=pending"), (data["blocked"], "blocked by a word in the title", "/parent/videos?show=blocked"),
             (data["problem"], "can't play here", "/parent/videos?show=problem")]
@@ -420,24 +441,31 @@ def parent_home(data, s, devices, requests, sent, notice, bad):
         todo += f'<li><a href="/parent/channels">{data["failing"]} channel{"s" if data["failing"] > 1 else ""} could not be read</a></li>'
     if data["channels"] and data["crawler"] != "Working":
         todo += "<li><span>New channel videos are not arriving: the crawler is not running</span></li>"
-    todo = f'<h2>Worth a look</h2><ul class="todo">{todo}</ul>' if todo else ""
+    todo = _box("Worth a look", todo and f'<ul class="todo">{todo}</ul>')
 
     shown = s["message"] if s["message"] and s["message"]["until"] > now else None
     ready = "".join(f'<button class="plain" name="text" value="{m}" formnovalidate>{m}</button>' for m in MESSAGES)
     current = f'<div class="inline"><span>On screen: <b>{h(shown["text"])}</b></span>{_button("/parent/message", "Take it down", text="")}</div>' if shown else ""
-    watching = "".join(f"<li>{_device_row(d, for_device(s, d['device'])['daily_limit'])}</li>" for d in devices if d["today"] or d["now"])
+    watching = "".join(f"""<li>{_device_row(d, for_device(s, d['device'])['daily_limit'])}<a href="/parent/device?{h(urlencode({'of': d['device']}))}">Change</a></li>""" for d in devices if d["today"] or d["now"])
     watching = f'<ul class="list">{watching}</ul>' if watching else '<p class="dim">Nobody has watched today.</p>'
-    facts = [("Videos children can see", f"{data['shown']:,}"), ("Recommended now", data["picks"]), ("Allowed channels", data["channels"]),
-             ("Channel crawler", data["crawler"]), ("Network filter", data["filter"])]
+    facts = [("Recommended now", data["picks"]), ("Channel crawler", data["crawler"]), ("Network filter", data["filter"])]
+    now_watching, waiting = [h(d["name"]) for d in devices if d["now"]], len(requests) + len(sent)
+    tiles = (_tile("Watched today", spoken(sum(d["today"] for d in devices)), f"{spoken(sum(n for _, n in week['days']) / 7)} a day this week", "/parent/report")
+             + _tile("Watching now", len(now_watching), ", ".join(now_watching[:2]) + (f" and {len(now_watching) - 2} more" if len(now_watching) > 2 else "") or "Nobody", "/parent/devices")
+             + _tile("Waiting for you", waiting, "Wishes and finished tasks" if waiting else "All answered", "#asked" if waiting else "/parent/tasks", call=waiting)
+             + _tile("Videos to see", f"{data['shown']:,}", f"from {data['channels']:,} channel{'' if data['channels'] == 1 else 's'}", "/parent/channels"))
+    talk = (f'{current}<form method="post" action="/parent/message" class="talk"><div class="inline wrap">{ready}</div></form>'
+            '<form method="post" action="/parent/message" class="inline"><input name="text" maxlength="100" required aria-label="Your own message" placeholder="Your own words" autocomplete="off">'
+            '<button>Send</button></form><p class="dim">It pauses the video and stays until the child taps OK.</p>')
+    add = ('<form method="post" action="/parent/add" class="inline"><input name="links" required aria-label="YouTube link" placeholder="Paste a YouTube link or @channel" autocomplete="off">'
+           '<button>Add</button></form><p><a href="/parent/add">More choices</a></p>')
+    favourites = _favourites(week["channels"]) if s["report"] else ""
     return _parent(
-        f'<section class="hero"><p class="dim">Videos are</p><h1>{state}</h1><p>{detail}</p><div class="inline wrap">{controls}</div></section>{asked}{todo}'
-        f'<h2>Today</h2>{watching}'
-        f'<h2>Send a message to every screen</h2>{current}<form method="post" action="/parent/message" class="talk"><div class="inline wrap">{ready}</div></form>'
-        '<form method="post" action="/parent/message" class="inline"><input name="text" maxlength="100" required aria-label="Your own message" placeholder="Your own words" autocomplete="off">'
-        '<button>Send</button></form><p class="dim">It pauses the video and stays until the child taps OK.</p>'
-        '<h2>Add</h2><form method="post" action="/parent/add" class="inline"><input name="links" required aria-label="YouTube link" placeholder="Paste a YouTube link or @channel" autocomplete="off">'
-        '<button>Add</button></form><p><a href="/parent/add">More choices</a></p>'
-        f'<h2>Status</h2><dl>{"".join(f"<dt>{a}</dt><dd>{h(str(b))}</dd>" for a, b in facts)}</dl>', "", notice, bad)
+        f'<div class="dash"><section class="hero"><div><p class="dim">Videos are</p><h1>{state}</h1><p>{detail}</p></div><div class="inline wrap">{controls}</div></section>'
+        f'<div class="tiles">{tiles}</div><div class="columns"><div>{asked}{todo}{_box("Today", watching)}{_box("This week", _bars(week["days"]))}</div>'
+        f'<div>{_box("Message to every screen", talk)}{_box("Add videos or a channel", add)}'
+        + _box("Favourite channels this week", favourites and f'<ul class="list">{favourites}</ul>')
+        + _box("Status", f'<dl>{"".join(f"<dt>{a}</dt><dd>{h(str(b))}</dd>" for a, b in facts)}</dl>') + "</div></div></div>", "", notice, bad)
 
 
 def parent_add(categories, notice, bad, links=""):
@@ -578,7 +606,7 @@ def parent_rewards(open_ones, used, names, notice, bad):
     minutes = "".join(f'<option{" selected" if m == 15 else ""}>{m}</option>' for m in (5, 10, 15, 20, 30, 45, 60))
     return _parent(
         '<h1>Paper coupons</h1><p>Give a task and its minutes. Your children see the task, not the code. Once it is done, tell them the code or write it on paper. '
-        'They can also tap <b>I did it</b>, and you approve it on Home.</p>'
+        'They can also tap <b>I did it</b>, and you approve it on the Dashboard.</p>'
         f'<form method="post" action="/parent/coupon" class="stack"><label>Task<input name="task" maxlength="80" required autocomplete="off"></label><div class="inline wrap">{ideas}</div>'
         f'<label>Extra minutes<select name="minutes">{minutes}</select></label><button>Make a coupon</button></form>'
         f'<h2>Open</h2>{f"<ul class=list>{rows}</ul>" if rows else "<p class=dim>No coupons yet.</p>"}<p class="dim">Each code works once. Its minutes start when it is used, on that device only, even after the daily limit or outside video hours.</p>'
@@ -613,8 +641,7 @@ def parent_report(s, data, devices, notice, bad):
         return _parent(body + '<h2>Which videos?</h2><p>My Videos counts minutes only. It does not remember what your children watch unless you turn this on. '
                        'You would then see their channels and videos of the last 30 days. Consider telling them.</p>'
                        + _button("/parent/report", "Turn on the watch report", style="", on=1), "report", notice, bad)
-    most = data["channels"][0]["seconds"] if data["channels"] else 0
-    channels = "".join(f'<li><div><b>{h(c["name"])}</b><span class="dim">{spoken(c["seconds"])}</span><progress max="{most or 1}" value="{c["seconds"]}"></progress></div></li>' for c in data["channels"])
+    channels = _favourites(data["channels"])
     recent = "".join(f'<li><label><img src="https://i.ytimg.com/vi/{v["id"]}/mqdefault.jpg" alt="" loading="lazy"><span><b>{h(v["title"] or v["id"])}</b>'
                      f'<span class="dim">{h(names.get(v["device"], v["device"]))}{DOT}{spoken(v["seconds"])}{DOT}{ago(v["last"])}</span></span></label></li>' for v in data["recent"])
     empty = '<p class="dim">Nothing yet.</p>'

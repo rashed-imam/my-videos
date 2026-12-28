@@ -336,7 +336,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.login(ready=bool(self.settings["password"])))
         notice, bad = self.query.get("bad") or self.query.get("done", ""), "bad" in self.query
         if self.route == "/parent":
-            return self.send(pages.parent_home(self.overview(), self.settings, self.devices(), self.store.requests(), self.store.sent_tasks(), notice, bad))
+            return self.send(pages.parent_home(self.overview(), self.report(), self.settings, self.devices(), self.store.requests(), self.store.sent_tasks(), notice, bad))
         if self.route.startswith("/parent/clip/"):  # the same recording for a parent whose device has no family code
             return self.clip(self.route.removeprefix("/parent/clip/"))
         if self.route == "/parent/pulse":
