@@ -10,13 +10,14 @@ let db = {};
 try { db = JSON.parse(read("myvideos")) || {}; } catch { /* damaged: start again */ }
 const record = (id) => (db[id] ??= {});
 // The newest signals go along with each request, so that the server can sort for this child without remembering anything.
-// Each is a video and a letter: liked, saved, done, watched, or opened and soon left (see ranking.py)
+// Each is a video and a letter: not for me, liked, saved, seen again and again, done, watched, or opened and soon left (see ranking.py)
+const partly = (v) => v.t > Math.min(v.d * 0.3, 120); // less than this means: opened and soon left
 function share() {
-  const latest = (v) => Math.max(v.like || 0, v.save || 0, v.done || 0, v.at || 0);
-  const letter = (v) => (v.like ? "l" : v.save ? "s" : v.done ? "d" : v.t === 0 || v.t > Math.min(v.d * 0.3, 120) ? "w" : "o");
+  const latest = (v) => Math.max(v.no || 0, v.like || 0, v.save || 0, v.done || 0, v.at || 0);
+  const letter = (v) => (v.no ? "n" : v.like ? "l" : v.save ? "s" : v.n > 1 ? "r" : v.done ? "d" : v.t === 0 || partly(v) ? "w" : "o");
   const ids = Object.keys(db).filter((id) => /^[\w-]{11}$/.test(id) && latest(db[id])).sort((a, b) => latest(db[b]) - latest(db[a]));
   // Watched Shorts only tell what was seen. They are many, so they must not push out what says more
-  const passing = (id) => db[id].short && !db[id].like && !db[id].save;
+  const passing = (id) => db[id].short && !db[id].like && !db[id].save && !db[id].no;
   const sent = [...ids.filter((id) => !passing(id)).slice(0, 45), ...ids.filter(passing).slice(0, 15)];
   document.cookie = `taste=${sent.map((id) => id + letter(db[id])).join(".")}; path=/; max-age=31536000; samesite=lax`;
 }
@@ -73,7 +74,9 @@ $$("[data-act]").forEach((button) => {
   button.onclick = () => {
     const item = record(button.dataset.for); // Shorts change it while the page stays open
     item[key] = item[key] ? 0 : Date.now();
-    store(); paint();
+    if (item[key] && key !== "save") item[key === "like" ? "no" : "like"] = 0; // one or the other
+    store(); $$("[data-act]").forEach((other) => other.paint());
+    if (key === "no") return toast(item.no ? "You will see less like this" : "It counts again");
     const list = key === "like" ? "Liked videos" : "Watch later";
     toast(item[key] ? `Added to ${list}` : `Removed from ${list}`);
   };
@@ -186,8 +189,8 @@ function announce(picks) {
   if (picks.length) write("picked", Math.max(seen, ...picks.map((pick) => pick.at)));
   if (!fresh.length) return;
   const [{ id, title, note }] = fresh;
-  if (fresh.length === 1) banner(note || "Recommended for you", title, `/watch/${id}`);
-  else banner("Recommended for you", `${fresh.length} new videos`, "/");
+  if (fresh.length === 1) banner(note || "From your parents", title, `/watch/${id}`);
+  else banner("From your parents", `${fresh.length} new videos`, "/");
 }
 
 // "5 minutes left" and so on: each once, also when the child opens another video in between
@@ -220,7 +223,7 @@ checkTime();
 
 // Home ---------------------------------------------------------------------
 function startHome() {
-  const chips = $$(".chips button"), grid = $(".grid"), none = $(".none"), more = $(".more"), picks = $(".picks");
+  const chips = $$(".chips button"), grid = $(".grid"), none = $(".none"), more = $(".more"), picks = $(".front"), again = $(".again");
   if (!grid) return;
   let shelf = $(".shorts-shelf"), row = $(".shelf", shelf);
   const size = Number(more.dataset.size);
@@ -244,7 +247,7 @@ function startHome() {
       row.innerHTML = shorts;
       row.scrollLeft = 0;
       shelf.hidden = !shorts;
-      if (picks) picks.hidden = Boolean(category || search.value.trim());
+      picks.hidden = Boolean(category || search.value.trim());
       none.hidden = Boolean(videos || shorts);
       more.hidden = !videos;
       from = size;
@@ -275,12 +278,13 @@ function startHome() {
   }
 
   // Back from a video: the same cards at the same place, also those that came while scrolling
+  const copy = (box) => box.innerHTML.replace(/<i style="[^"]*"/g, "<i"); // the page allows no styles in HTML; decorate() sets them again
   history.scrollRestoration = "manual";
   addEventListener("pagehide", () => {
     clearTimeout(wait);
     settle();
-    const kept = { category, from, q: search.value, y: scrollY, more: more.hidden, none: none.hidden, shelf: shelf.hidden, picks: picks?.hidden };
-    kept.grid = grid.innerHTML; // a new copy of the page may be in another order
+    const kept = { category, from, q: search.value, y: scrollY, more: more.hidden, none: none.hidden, shelf: shelf.hidden, picks: picks.hidden, again: again.hidden ? "" : copy($(".shelf", again)) };
+    kept.grid = copy(grid); // a new copy of the page may be in another order
     try { sessionStorage.setItem("home", JSON.stringify(kept)); } catch { sessionStorage.removeItem("home"); }
   });
   function comeBack() {
@@ -294,7 +298,8 @@ function startHome() {
       search.value = kept.q;
       document.body.classList.toggle("searching", Boolean(kept.q));
       [more.hidden, none.hidden, shelf.hidden] = [kept.more, kept.none, kept.shelf];
-      if (picks) picks.hidden = kept.picks;
+      picks.hidden = kept.picks;
+      if (kept.again) { $(".shelf", again).innerHTML = kept.again; again.hidden = false; }
       chips.forEach((chip) => chip.setAttribute("aria-pressed", chip.value === category));
     }
     decorate();
@@ -302,6 +307,10 @@ function startHome() {
     return true;
   }
   const returned = comeBack();
+  if (!returned) {
+    const open = (v) => !v.short && !v.no && v.d > 90 && partly(v) && v.t < v.d * 0.95;
+    fill(again, Object.keys(db).filter((id) => open(db[id])).sort((a, b) => db[b].at - db[a].at).slice(0, 10));
+  }
 
   new IntersectionObserver((seen) => { if (seen[0].isIntersecting) loadMore(); }, { rootMargin: "1500px" }).observe(more);
   search.form.onsubmit = (e) => { e.preventDefault(); search.blur(); };
@@ -317,19 +326,25 @@ function startHome() {
   if (search.value && !returned) show();
 }
 
+// A row of videos that only this device knows about
+function fill(section, ids) {
+  if (!ids.length) return;
+  const shelf = $(".shelf", section);
+  section.hidden = false;
+  shelf.innerHTML = bones(Math.min(ids.length, 6));
+  getText(`/cards?ids=${ids.join()}`).then((cards) => {
+    shelf.innerHTML = cards;
+    if (!cards) { if (section.matches(".again")) section.hidden = true; return; }
+    $(":scope > .dim", section)?.setAttribute("hidden", "");
+    decorate();
+  }).catch(() => { shelf.innerHTML = ""; toast("Can't load your lists. Check the Wi-Fi."); });
+}
+
 // You ----------------------------------------------------------------------
 function startYou() {
   for (const [key, name] of [["at", ".history"], ["save", ".later"], ["like", ".liked"]]) {
     const ids = Object.keys(db).filter((id) => db[id][key]).sort((a, b) => db[b][key] - db[a][key]).slice(0, 60);
-    if (!ids.length) continue;
-    const shelf = $(`${name} .shelf`);
-    shelf.innerHTML = bones(Math.min(ids.length, 6));
-    getText(`/cards?ids=${ids.join()}`).then((cards) => {
-      shelf.innerHTML = cards;
-      if (!cards) return;
-      $(`${name} .dim`).hidden = true;
-      decorate();
-    }).catch(() => { shelf.innerHTML = ""; toast("Can't load your lists. Check the Wi-Fi."); });
+    fill($(name), ids);
   }
 }
 
@@ -384,7 +399,7 @@ function startPlayer({ onState, onError, loops }) {
   });
   addEventListener("pagehide", store);
   // One view, for the parents' clean-up; a Short that repeats by itself counts once
-  const finished = () => { if (!seen) { seen = true; item.done = Date.now(); store(); fetch("/watched", { method: "POST", keepalive: true, body: new URLSearchParams({ id, done: 1 }) }).catch(() => {}); } };
+  const finished = () => { if (!seen) { seen = true; item.done = Date.now(); item.n = (item.n || 0) + 1; store(); fetch("/watched", { method: "POST", keepalive: true, body: new URLSearchParams({ id, done: 1 }) }).catch(() => {}); } };
   // Tells the server that a video is playing: for the daily limit and, if parents want it, the report
   const beat = () => { if (state === 1) fetch("/watched", { method: "POST", body: new URLSearchParams({ id }) }).then(checkTime, () => {}); };
   setInterval(beat, 20000);

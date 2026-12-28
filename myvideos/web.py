@@ -81,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
     store: Store
     attempts: Attempts
     guesses: Attempts  # of coupon codes
-    orders: dict  # {device: video ids as it saw them last}
+    orders: dict  # {device: what it saw last: "ids", "reasons", and how often Home "shown" a video}. In memory only
 
     # Plumbing ---------------------------------------------------------------
 
@@ -139,22 +139,26 @@ class Handler(BaseHTTPRequestHandler):
         return self.store.library() if rules.is_parent(self.settings, self.viewer) else self.store.library_for(self.viewer)
 
     def in_order(self, library):
-        """The library as this device likes it. The order holds until Home is opened anew, so that
+        """(the library, why some are in front) as this device likes it. The order holds until Home is opened anew, so that
         scrolling and swiping go on where they were, also after a look at another tab."""
         if not self.settings["ranking"]:
-            return library
-        order = None if self.route == "/" else self.orders.get(self.viewer)
-        if order is None:
+            return library, None
+        last = self.orders.get(self.viewer)
+        if self.route == "/" or not last:
             try:
                 sent = SimpleCookie(self.headers.get("Cookie", ""))["taste"].value
             except (KeyError, CookieError):
                 sent = ""
-            library = ranking.ranked(library, ranking.signals(sent), self.store.subscriptions(self.viewer))
+            shown = dict(last["shown"]) if last else {}
+            library, reasons = ranking.ranked(library, ranking.signals(sent), self.store.subscriptions(self.viewer), shown)
+            if reasons:
+                for vid in [i for i, v in library.items() if not v.short][:8]:
+                    shown[vid] = shown.get(vid, 0) + 1
             while len(self.orders) >= 50:  # the memory of a small server
                 self.orders.pop(next(iter(self.orders), None), None)
-            self.orders[self.viewer] = list(library)
-            return library
-        return {**{i: library[i] for i in order if i in library}, **library}
+            self.orders[self.viewer] = {"ids": list(library), "reasons": reasons, "shown": shown}
+            return library, reasons
+        return {**{i: library[i] for i in last["ids"] if i in library}, **library}, last["reasons"]
 
     def enter(self, code, title=""):
         if not self.attempts.start(self.client):
@@ -235,12 +239,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(self.status(is_open, left)), kind="application/json")
         if not is_open:
             return self.send("" if route == "/cards" else pages.closed(rules.for_device(self.settings, self.viewer), limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons(), library=self.library()))
-        library = self.in_order(self.library())
+        library, reasons = self.in_order(self.library())
         if route == "/":
             # Going back shows the kept copy at once; app.js then asks whether videos are still open. Other visits fetch it anew
-            return self.send(pages.home(library), cache="private, no-cache")
+            return self.send(pages.home(library, reasons), cache="private, no-cache")
         if route == "/cards":
-            return self.send(pages.cards(library, self.query))
+            return self.send(pages.cards(library, self.query, reasons))
         if route == "/you":
             return self.send(pages.you(library, self.store.coupons()))
         if route == "/shorts":
@@ -258,7 +262,8 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("/watch/"):
             video = library.get(route.removeprefix("/watch/"))
             if video:
-                return self.send(pages.watch(video, library, f"{self.scheme}://{self.host}", self.store.subscriptions(self.viewer)))
+                following = None if reasons is None or video.short else ranking.related(video, library, ranking.topics(self.library()))
+                return self.send(pages.watch(video, library, f"{self.scheme}://{self.host}", self.store.subscriptions(self.viewer), following))
         return self.not_found(library)
 
     def access(self):

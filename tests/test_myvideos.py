@@ -286,13 +286,13 @@ class RankingTest(unittest.TestCase):
         return found
 
     def first(self, sent="", subscribed=(), short=False, count=8):
-        order = ranking.ranked(self.library(), ranking.signals(sent), subscribed, self.NOW)
+        order, _ = ranking.ranked(self.library(), ranking.signals(sent), subscribed, now=self.NOW)
         self.assertEqual(set(order), set(self.library()))  # it sorts, it never adds or hides
         return [v.id for v in order.values() if v.short == short][:count]
 
     def test_order(self):
         everything = list(self.library())
-        self.assertEqual(list(ranking.ranked(self.library(), [], [])), everything)
+        self.assertEqual(list(ranking.ranked(self.library(), [], [])[0]), everything)
         self.assertEqual(ranking.signals("x.<script>.____________l.a0____videoz."), [])
         self.assertEqual(ranking.signals("a0____videol"), [("a0____video", "l")])
         c = [vid for vid in self.first("c5____videol.c4____videod")]
@@ -310,10 +310,30 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(self.first("c9____shortw.c8____shortd"), everything[:8])
         self.assertEqual(self.first("c9____shortl", short=True)[0][0], "c")
 
+    def test_subjects(self):
+        titles = ["Why do cats purr", "Big cats of Africa", "Trains and tunnels", "Fast trains", "\u09ac\u09bf\u09a1\u09bc\u09be\u09b2 \u099b\u09be\u09a8\u09be", "\u09ac\u09bf\u09a1\u09bc\u09be\u09b2 \u0998\u09c1\u09ae\u09be\u09af\u09bc",
+                  "Drawing a house", "Drawing a boat", "Baking bread", "Counting to ten", "Red fire engines", "Fire engines at work"]
+        library = {f"{n:011}": Video(f"{n:011}", title, "", f"Channel{n}", False, 60, self.NOW - 90 * 86400, source=str(n)) for n, title in enumerate(titles)}
+        first = lambda sent, **more: ranking.ranked(library, ranking.signals(sent), [], now=self.NOW, **more)
+        order, why = first("00000000000l")
+        self.assertEqual(next(iter(order)), "00000000001")  # another channel, the same subject
+        self.assertEqual(why, {})  # one word in common may be chance: enough to move up, not to claim a reason
+        order, why = first("00000000010l")
+        self.assertEqual((next(iter(order)), why), ("00000000011", {"00000000011": "Because you liked \u201cRed fire engines\u201d"}))
+        self.assertEqual(next(iter(first("00000000004d")[0])), "00000000005")  # in Bengali too
+        self.assertEqual(ranking.words("\u09ac\u09bf\u09a1\u09bc\u09be\u09b2 The CATS 2024"), {"\u09ac\u09bf\u09a1\u09bc\u09be\u09b2", "cat"})
+        self.assertEqual(ranking.words("What does this one do for kids"), set())
+        self.assertEqual(list(first("00000000002n")[0])[-2:], ["00000000003", "00000000002"])  # "Not for me", and what is like it
+        # Shown again and again without being opened: the next one gets its turn
+        self.assertEqual(next(iter(first("00000000000l.00000000002w", shown={"00000000001": 8})[0])), "00000000003")
+        up_next = ranking.related(library["00000000006"], library, ranking.topics(library))
+        self.assertEqual(up_next[0].id, "00000000007")
+        self.assertEqual(len(up_next), 11)
+
     def test_speed(self):
         library = {f"{n:011}": Video(f"{n:011}", "T", f"{n % 9}", "C", False, 60, self.NOW - n * 600, source=str(n % 80)) for n in range(20000)}
         start = time.perf_counter()
-        ranking.ranked(library, [(f"{n:011}", "d") for n in range(60)], ["3"], self.NOW)
+        ranking.ranked(library, [(f"{n:011}", "d") for n in range(60)], ["3"], now=self.NOW)
         self.assertLess(time.perf_counter() - start, 1)
 
 
@@ -621,7 +641,7 @@ class WebTest(Base):
         self.ask("POST", "/parent/videos", {"pick": A, "show": "ok"})
         self.assertEqual({p["id"] for p in json.loads(self.ask("GET", "/status").text)["picks"]}, {A, C})
         self.assertEqual(set(self.store.library()), {A, B, C})  # recommending never removes anything
-        self.assertIn("Recommended for you", self.ask("GET", "/").text)
+        self.assertIn("From your parents", self.ask("GET", "/").text)
         self.store.recommend([A, B], False)
         self.store.recommend([B])
         self.assertEqual(next(iter(pages.shorts(self.store.library()))).short, True)
@@ -851,6 +871,10 @@ class WebTest(Base):
         ids = lambda path, cookie="": [part[:11] for part in self.ask("GET", path, Cookie=cookie).text.split('data-id="')[1:]]
         plain, liked = ids("/"), "taste=two00000003l.two00000004d"
         self.assertEqual(ids("/", "taste=%00;"), plain)
+        self.assertIn("this page learns", self.ask("GET", "/").text)
+        page = self.ask("GET", "/", Cookie=liked).text
+        self.assertNotIn("this page learns", page)
+        self.assertIn('class="why"', page)
         mine = ids("/", liked)
         self.assertGreater(sum(i[:3] == "two" for i in mine[:10]), sum(i[:3] == "two" for i in plain[:10]))
         # Scrolling goes on in the same order, whatever was watched or opened meanwhile
@@ -868,6 +892,7 @@ class WebTest(Base):
             self.assertNotIn("two00000003", " ".join(str(tuple(r)) for table in ("watched", "subs", "settings") for r in db.execute(f"SELECT * FROM {table}")))
         self.store.save_settings(ranking=False, device_lists={})
         self.assertEqual(ids("/", liked), ids("/"))
+        self.assertNotIn("Recommended for you", self.ask("GET", "/", Cookie=liked).text)
 
     def test_rules_for_devices(self):
         me, other = "127.0.0.1", "10.0.0.9"
