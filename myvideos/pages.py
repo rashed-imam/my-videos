@@ -355,11 +355,12 @@ def _shorts(v, library, origin, subscribed):
     at = ids.index(v.id)
     # ponytail: app.js swipes through these without loading a page; load more on the way if 500 is ever too few
     ids = ids[max(0, at - 50):at + 500]
+    link = f' href="{channel_url(v.source)}"' if v.source else ""
     # Around the player: the pictures of the Shorts before and after it, which app.js slides in under the finger
     return layout(
         f'<div class="stage" data-ids="{",".join(ids)}" data-subs="{h(json.dumps(subscribed))}"><div class="track">{player(v, origin, "&amp;controls=0&amp;fs=0")}'
         '<img class="before" alt="" hidden><img class="cover" alt="" hidden><img class="after" alt="" hidden></div>'
-        f'<div class="swipe">{icon("play")}</div><div class="bar"><a class="to-channel"{f' href="{channel_url(v.source)}"' if v.source else ""}>{about(v)}</a>{subscribe(v.source, v.source in subscribed)}{toggle(v, "like", "Like")}</div></div>'
+        f'<div class="swipe">{icon("play")}</div><div class="bar"><a class="to-channel"{link}>{about(v)}</a>{subscribe(v.source, v.source in subscribed)}{toggle(v, "like", "Like")}</div></div>'
         f'<div class="steps"><button class="prev" aria-label="Previous">{icon("up")}</button>'
         f'<button class="next" aria-label="Next">{icon("down")}</button></div>', "shorts", library, v.title)
 
