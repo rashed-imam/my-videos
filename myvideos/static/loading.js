@@ -48,6 +48,7 @@ const bones = (count) => '<div class="bone" aria-hidden="true"><div class="pic">
 const bars = (count) => '<div class="bone row" aria-hidden="true"><span class="avatar"></span><div><p></p><p></p></div></div>'.repeat(count);
 const SHAPES = {
   "/": () => `<div class="grid">${bones(6)}</div>`,
+  "/subscriptions": () => `<div class="grid">${bones(6)}</div>`,
   "/you": () => `<div class="shelf">${bones(4)}</div><div class="shelf">${bones(4)}</div>`,
   "/tasks": () => `<div class="task-page"><div class="bone"><div class="pic top"></div></div>${bars(5)}</div>`,
 };

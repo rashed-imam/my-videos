@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS done (
     minutes INTEGER NOT NULL DEFAULT 0,        -- earned and not used yet
     UNIQUE (task, device, period)
 );
+CREATE TABLE IF NOT EXISTS subs (device TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (device, channel));
 CREATE INDEX IF NOT EXISTS videos_source ON videos (source);
 CREATE INDEX IF NOT EXISTS videos_seq ON videos (seq);
 """
@@ -395,6 +396,18 @@ class Store:
         with self.read() as db:
             db.execute("DELETE FROM requests WHERE id = ?", (number,))
 
+    def subscriptions(self, device):
+        """Channel addresses, the newest subscription first. Some may be gone or not allowed on this device any more."""
+        with self.read() as db:
+            return [r[0] for r in db.execute("SELECT channel FROM subs WHERE device = ? ORDER BY at DESC, rowid DESC", (device,))]
+
+    def subscribe(self, device, channel, on=True):
+        with self.read() as db:
+            if on:
+                db.execute("INSERT OR IGNORE INTO subs VALUES (?, ?, ?)", (device, channel, int(time.time())))
+            else:
+                db.execute("DELETE FROM subs WHERE device = ? AND channel = ?", (device, channel))
+
     # Coupons: a child does a task and earns time on one device ---
 
     def add_coupon(self, task, minutes):
@@ -539,6 +552,7 @@ class Store:
         with self.write() as db:
             db.executemany("DELETE FROM channels WHERE url = ?", [(url,) for url in urls])
             db.executemany("DELETE FROM videos WHERE source = ?", [(url,) for url in urls])
+            db.executemany("DELETE FROM subs WHERE channel = ?", [(url,) for url in urls])
 
     def backup(self):
         """Keep one safe copy; replaced in a single step."""

@@ -19,6 +19,7 @@ ICONS = {
     "logo": '<circle cx="12" cy="12" r="10"/><path fill="#fff" d="m10 7.8 6.600 4.200-6.600 4.200Z"/>',
     "home": '<path d="M12 3 3 10.500V21h6.500v-6h5v6H21V10.500Z"/>',
     "shorts": '<path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm2.200 6v8l5.300-4Z"/>',
+    "subs": '<path d="M4 6h16v2H4Zm3-4h10v2H7Zm-3 8h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Zm6 3v6l5-3Z"/>',
     "you": '<path d="M12 3a4.500 4.500 0 1 1 0 9 4.500 4.500 0 0 1 0-9ZM3.500 21c0-4.500 3.800-7 8.500-7s8.500 2.500 8.500 7Z"/>',
     "search": '<path d="M10.500 3a7.500 7.500 0 1 0 4.550 13.460L20 21.400 21.400 20l-4.940-4.950A7.500 7.500 0 0 0 10.500 3Zm0 2a5.500 5.500 0 1 1 0 11 5.500 5.500 0 0 1 0-11Z"/>',
     "like": '<path d="M2 10h4v11H2Zm6 11V10l5-8c1.700 0 2.500 1.200 2.200 2.700L14.300 9H20c1.300 0 2.200 1.200 1.900 2.400l-2 8A2 2 0 0 1 18 21Z"/>',
@@ -58,7 +59,7 @@ def _document(title, body, page, scripts="app.js"):
 
 def layout(body, page="", library=None, title="My Videos"):
     first_short = next((v.id for v in shorts(library or {})), None)
-    links = [("home", "/", "Home"), ("shorts", f"/watch/{first_short}" if first_short else "/shorts", "Shorts"), ("tasks", "/tasks", "Tasks"), ("you", "/you", "You")]
+    links = [("home", "/", "Home"), ("shorts", f"/watch/{first_short}" if first_short else "/shorts", "Shorts"), ("subs", "/subscriptions", "Subscriptions"), ("tasks", "/tasks", "Tasks"), ("you", "/you", "You")]
     if library is not None and not first_short:
         del links[1]  # also for a device whose Shorts are off
     nav = "".join(f'<a href="{url}"{" aria-current=page" if page == name else ""}>{icon(name)}{text}</a>' for name, url, text in links)
@@ -157,9 +158,14 @@ def when(v):
     return f"{DOT}{ago(v.published)}" if v.published else ""
 
 
+def avatar(name):
+    return f'<div class="avatar tone{sum(name.encode()) % 6}" aria-hidden="true">{h(name[0].upper())}</div>'
+
+
 def about(v, title=True):
     line = byline(v)
-    return (f'<div class="info"><div class="avatar tone{sum(line.encode()) % 6}" aria-hidden="true">{h(line[0].upper())}</div>'
+    source = f' data-channel="{h(v.source)}"' if v.short else ""  # app.js needs it when a Short is swiped in
+    return (f'<div class="info"{source}>{avatar(v.channel or line)}'
             f'<div>{f"<div class=title>{h(v.title)}</div>" if title else ""}<div class="dim">{h(line)}{when(v)}</div></div></div>')
 
 
@@ -167,6 +173,28 @@ def card(v, compact=False, note=False):
     length = f"<time>{duration(v.duration)}</time>" if v.duration else ""
     return (f'<a href="/watch/{v.id}" data-id="{v.id}"><div class="pic"><img class="thumb" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" '
             f'alt="" loading="lazy" decoding="async">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{ago(v.published)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
+
+
+def channels(library):
+    """{address: its videos}. Videos that parents added one by one belong to no channel."""
+    found = {}
+    for v in library.values():
+        if v.source:
+            found.setdefault(v.source, []).append(v)
+    return found
+
+
+def channel_name(url, videos):
+    return next((v.channel for v in videos if v.channel), url.rsplit("/", 1)[-1])
+
+
+def channel_url(url):
+    return h("/channel?" + urlencode({"u": url}))
+
+
+def subscribe(url, on):
+    """app.js sends it; the words follow aria-pressed."""
+    return f'<button class="subscribe" data-channel="{h(url)}" aria-pressed="{"true" if on else "false"}"{"" if url else " hidden"}>{"Subscribed" if on else "Subscribe"}</button>'
 
 
 def number(text, default=0):
@@ -199,6 +227,42 @@ def home(library):
         f'<div class="chips">{chips}</div>{chosen}<div class="grid">{first}{end}<section class="shorts-shelf"{"" if short_cards else " hidden"}>'
         f'<h2>{icon("shorts")}Shorts</h2><div class="shelf">{short_cards}</div></section>{rest}</div>'
         f'<div class="more" data-size="{PAGE_SIZE}"></div><div class="none" hidden><p class="message">No videos found</p>' + ask_box("Ask a parent to add it") + "</div>", "home", library)
+
+
+def count(videos):
+    full = sum(not v.short for v in videos)
+    return DOT.join(f"{n:,} {name}{'' if n == 1 else 's'}" for n, name in ((full, "video"), (len(videos) - full, "Short")) if n)
+
+
+def shorts_shelf(videos):
+    found = "".join(card(v, compact=True) for v in videos if v.short)
+    return f'<section><h2>{icon("shorts")}Shorts</h2><div class="shelf">{found}</div></section>' if found else ""
+
+
+def subscriptions(library, chosen):
+    """`chosen`: addresses, the newest subscription first."""
+    every = channels(library)
+    mine = [url for url in chosen if url in every]
+    names = {url: channel_name(url, videos) for url, videos in every.items()}
+    faces = "".join(f'<a href="{channel_url(url)}">{avatar(names[url])}<span>{h(names[url])}</span></a>' for url in mine)
+    # The newest first; all of them wait on the channels' own pages
+    latest = sorted((v for url in mine for v in every[url] if not v.short), key=lambda v: -v.published)[:PAGE_SIZE]
+    new_shorts = [v for v in library.values() if v.short and v.source in mine][:UP_NEXT]
+    rows = "".join(f'<li>{avatar(names[url])}<div><a href="{channel_url(url)}"><b>{h(names[url])}</b><span class="dim">{count(every[url])}</span></a></div>{subscribe(url, url in mine)}</li>'
+                   for url in sorted(every, key=lambda url: names[url].lower()))
+    top = (f'<div class="faces">{faces}<a href="#all"><div class="avatar more-channels" aria-hidden="true">+</div><span>All channels</span></a></div><div class="grid">{"".join(map(card, latest))}</div>{shorts_shelf(new_shorts)}' if mine else
+           message("Your favourite channels", "Subscribe to a channel, and its newest videos wait for you here.", link=False) if every else
+           message("No channels yet", "Ask a parent to add some.", link=False))
+    return layout(top + (f'<section class="channels" id="all"><h2>All channels</h2><ul class="list">{rows}</ul></section>' if rows else ""), "subs", library, "Subscriptions")
+
+
+def channel(url, videos, subscribed, start, library):
+    name, full = channel_name(url, videos), [v for v in videos if not v.short]
+    category = f"{h(videos[0].category)}{DOT}" if videos[0].category else ""
+    older = f'<p class="message older"><a href="{channel_url(url)}&amp;from={start + PAGE_SIZE}">Older videos</a></p>' if len(full) > start + PAGE_SIZE else ""
+    return layout(
+        f'<div class="channel-head">{avatar(name)}<div><h1>{h(name)}</h1><p class="dim">{category}{count(videos)}</p>{subscribe(url, subscribed)}</div></div>'
+        f'{"" if start else shorts_shelf(videos[:500])}<div class="grid">{"".join(map(card, full[start:start + PAGE_SIZE]))}</div>{older}', "channel", library, name)
 
 
 def you(library, tasks=()):
@@ -267,32 +331,36 @@ def toggle(v, act, label, text=""):
     return f'<button data-act="{act}" data-for="{v.id}" aria-label="{label}" aria-pressed="false">{icon(act)}{text}</button>'
 
 
-def watch(v, library, origin):
+def watch(v, library, origin, subscribed=()):
     if v.short:
-        return _shorts(v, library, origin)
+        return _shorts(v, library, origin, subscribed)
     # Up next: recommended, then the same category, then the rest
     others = [x for x in library.values() if x.id != v.id and not x.short]
     others = sorted(others, key=lambda x: (-x.recommended, x.category != v.category))[:UP_NEXT]
+    owner = about(v, title=False)
+    if v.source:
+        owner = f'<a href="{channel_url(v.source)}">{owner}</a>'
     up_next = f'<section><h2>Up next</h2><div class="grid">{"".join(map(card, others))}</div></section>' if others else ""
     return layout(
         f'<div class="watch"><div class="player"><div class="screen">{player(v, origin)}<img class="poster" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" alt=""><div class="end" hidden>'
         f'{card(others[0], compact=True) if others else ""}<p role="status"></p><button>Watch again</button></div></div>'
-        f'<div class="about"><h1>{h(v.title)}</h1>{about(v, title=False)}<div class="actions">{toggle(v, "like", "Like", "Like")}'
+        f'<div class="about"><h1>{h(v.title)}</h1><div class="by">{owner}{subscribe(v.source, v.source in subscribed)}</div><div class="actions">{toggle(v, "like", "Like", "Like")}'
         f'{toggle(v, "save", "Save to Watch later", "Save")}'
         '<button class="auto" role="switch" aria-checked="false">Autoplay<span class="switch"></span></button></div></div></div>'
         f"{up_next}</div>", "watching", library, v.title)
 
 
-def _shorts(v, library, origin):
+def _shorts(v, library, origin, subscribed):
     ids = [x.id for x in shorts(library)]
     at = ids.index(v.id)
     # ponytail: app.js swipes through these without loading a page; load more on the way if 500 is ever too few
     ids = ids[max(0, at - 50):at + 500]
+    link = f' href="{channel_url(v.source)}"' if v.source else ""
     # Around the player: the pictures of the Shorts before and after it, which app.js slides in under the finger
     return layout(
-        f'<div class="stage" data-ids="{",".join(ids)}"><div class="track">{player(v, origin, "&amp;controls=0&amp;fs=0")}'
+        f'<div class="stage" data-ids="{",".join(ids)}" data-subs="{h(json.dumps(subscribed))}"><div class="track">{player(v, origin, "&amp;controls=0&amp;fs=0")}'
         '<img class="before" alt="" hidden><img class="cover" alt="" hidden><img class="after" alt="" hidden></div>'
-        f'<div class="swipe">{icon("play")}</div><div class="bar">{about(v)}{toggle(v, "like", "Like")}</div></div>'
+        f'<div class="swipe">{icon("play")}</div><div class="bar"><a class="to-channel"{link}>{about(v)}</a>{subscribe(v.source, v.source in subscribed)}{toggle(v, "like", "Like")}</div></div>'
         f'<div class="steps"><button class="prev" aria-label="Previous">{icon("up")}</button>'
         f'<button class="next" aria-label="Next">{icon("down")}</button></div>', "shorts", library, v.title)
 

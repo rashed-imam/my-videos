@@ -13,6 +13,7 @@ A private video page for children that plays **only what their parents allow**. 
 | | |
 |---|---|
 | **Choose** | Find channels by name, paste links, or load a list from a text file, CSV or GitHub. Sort them into categories. |
+| **Subscribe** | Children subscribe to the channels they like best, among those you allow, and find their newest videos in one place. |
 | **Limit** | Minutes a day for each device, video hours, a pause button, extra time. |
 | **Per device** | Own channels, Shorts on or off, own blocked words, daily limit, hours and pause for each phone or tablet. |
 | **Remind** | Messages before time runs out, also in your own recorded voice. |
@@ -67,6 +68,12 @@ and `subscriptions.csv` from Google Takeout works as it is. Loading a changed li
 
 On the parent page, open **Videos** and press **Recommend**, or tick the box when adding a link. The video goes to the top of Home, Shorts and Up next,
 and a message slides in on every open page or app within about 20 seconds. **Recommended** lists them, so you can stop recommending. Nothing appears while the app is closed.
+
+## Subscriptions
+
+Under **Subscriptions** a child sees every channel this device may show and subscribes to favourites. Their newest videos are then on one page, the newest first.
+**Subscribe** is also under each video and Short, and a tap on the channel's name opens the channel with all of its videos.
+Subscriptions belong to a device and never add a channel: only you do that. A new family code starts with none outside your home.
 
 ## Tasks that help children grow
 
