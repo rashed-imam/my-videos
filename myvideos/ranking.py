@@ -5,9 +5,9 @@ This only sorts videos that the device may see. What parents recommend is someth
 import re
 import time
 from collections import Counter
-from math import log, log10, sqrt
+from math import exp, log, log10, sqrt
 
-SIGNALS = re.compile(r"([\w-]{11})([lsrdwon])", re.ASCII)
+SIGNALS = re.compile(r"([\w-]{11})([lsrdwon])([0-9a-z]{5})?", re.ASCII)  # video, what happened, and the minute it did (older apps leave that out)
 MOST = 60
 # Liked, saved, seen to the end again and again, seen to the end, seen in part, soon left, "Not for me"
 WORTH = {"l": 3, "s": 2, "r": 3, "d": 2, "w": 1, "o": -0.5, "n": -4}
@@ -18,6 +18,9 @@ VARIETY = 0.15  # each further video of a channel steps back a little, so that n
 SUBJECT, CHANNEL, CATEGORY = 2, 0.6, 0.4
 AKIN = 0.5  # what the titles most like a liked one are about counts too: moon, then Artemis, then astronaut
 LONE = 0.3  # one word in common may be chance: a lunar delivery and a pizza delivery
+NOW, NOW_MINUTES = 0.5, 90  # what the child is busy with counts more
+HABIT, HABIT_MINUTES, HABIT_DAYS = 1, 90, 3  # so does what it liked at this time of day, once that is known from a few days
+SOON = 1800  # with less time left than this, the page says that a video still fits
 SHOWN, SHOWN_MOST = 0.1, 0.8  # shown on Home before and not opened: others get a turn
 
 WORD = re.compile(r"[\w\u0300-\u036f\u0600-\u06ff\u0900-\u0dff]+")  # Bengali vowel signs are no letters to \w
@@ -30,6 +33,34 @@ _kept = []  # the last libraries and their words: a library is a new object when
 def signals(cookie):
     """[(video, letter)], the newest first; watched Shorts come at the end."""
     return [(m[1], m[2]) for part in cookie.split(".")[:MOST] if (m := SIGNALS.fullmatch(part))]
+
+
+def times(cookie):
+    """{video: when it was watched or liked, in seconds}"""
+    return {m[1]: int(m[3], 36) * 60 for part in cookie.split(".")[:MOST] if (m := SIGNALS.fullmatch(part)) and m[3]}
+
+
+def _timely(found, when, now):
+    """({video: how much more or less it says at this moment}, those that count for the time of day). On average 1, so only the balance shifts.
+
+    Dislikes are left out: "Not for me" holds at every hour. A difference of times needs no time zone."""
+    ago = {i: now - when[i] for i, letter in found if WORTH[letter] > 0 and i in when and when[i] < now + 120}
+    known = len({t // 86400 for t in ago.values()}) >= HABIT_DAYS
+    boost, habits = {}, set()
+    for i, t in ago.items():
+        apart = abs((t + 43200) % 86400 - 43200) / 60
+        habit = HABIT * exp(-(apart / HABIT_MINUTES) ** 2) if known else 0
+        busy = NOW if t < NOW_MINUTES * 60 else 0
+        boost[i] = 1 + max(habit, busy)
+        if habit > max(busy, HABIT / 2):
+            habits.add(i)
+    mean = sum(boost.values()) / len(boost) if boost else 1
+    return {i: x / mean for i, x in boost.items()}, habits if mean < 1 + HABIT / 2 else set()
+
+
+def fits(video, left):
+    """Can it be watched to the end in the seconds that are left? 0: its length is not known yet."""
+    return left is None or video.duration <= left
 
 
 def words(text):
@@ -59,21 +90,24 @@ def topics(library):
     return found
 
 
-def ranked(library, found, subscribed, shown=None, now=None):
-    """(the same videos in another order, {video: why it is there}). Without any signal the order stays as it is."""
+def ranked(library, found, subscribed, shown=None, now=None, when=None, left=None):
+    """(the same videos in another order, {video: why it is there}). Without any signal the order stays as it is.
+
+    `when`: see times(). `left`: seconds of watching left today; what does not fit in goes to the end."""
     if not library or not (found or subscribed):
-        return library, {}
+        return {i: library[i] for i in sorted(library, key=lambda i: not fits(library[i], left))}, {}
     now, shown, about = now or time.time(), shown or {}, topics(library)
     holders = {}  # {word: videos with it}
     for i, own in about.items():
         for w in own:
             holders.setdefault(w, []).append(i)
+    boost, habits = _timely(found, when or {}, now)
     channels, categories, alike = dict.fromkeys(subscribed, SUBSCRIBED), {}, {}
     for n, (vid, letter) in enumerate(found):
         v = library.get(vid)
         # Shorts repeat by themselves, so watching one says little; liking it does
         if v and not (v.short and letter not in "lsn"):
-            worth = WORTH[letter] * 0.97 ** n
+            worth = WORTH[letter] * 0.97 ** n * boost.get(vid, 1)
             channels[v.source or v.channel] = channels.get(v.source or v.channel, 0) + worth
             categories[v.category] = categories.get(v.category, 0) + worth
             for w, x in _with_akin(vid, about, holders).items():
@@ -100,13 +134,20 @@ def ranked(library, found, subscribed, shown=None, now=None):
         if i in seen:
             continue
         best = max(near, key=near.get, default=None)
-        why = [(topic if shared > 1 else 0, best and f"Because you {'liked' if letters[best] in 'ls' else 'watched'} \u201c{_short(library[best].title)}\u201d"),
+        why = [(topic if shared > 1 else 0, best and "Like what you watch at this time of day" if best in habits else best and f"Because you {'liked' if letters[best] in 'ls' else 'watched'} \u201c{_short(library[best].title)}\u201d"),
                (0.9 if v.source in follows and age is not None and age < 7 else 0, "New from a channel you follow"),
                (channel, f"More from {v.channel}"), (category, f"More {v.category}"), (0.3 * hit, f"Popular on {v.channel}")]
         strongest = max(why, key=lambda x: x[0])
         if strongest[0] >= 0.25:
             reasons[i] = strongest[1]
     order = _mixed(library, scores)
+    if left is not None:
+        if left < SOON:
+            longer = next((n for n, i in enumerate(order) if not fits(library[i], left)), len(order))
+            for i in order[longer:]:
+                if fits(library[i], left):
+                    reasons.setdefault(i, "Fits the time you have left")
+        order.sort(key=lambda i: not fits(library[i], left))
     times, few = Counter(), {}
     for i in order:  # the same words under every video would say nothing
         if i in reasons and times[reasons[i]] < 2:
@@ -129,14 +170,14 @@ def _with_akin(vid, about, holders):
     return found
 
 
-def related(video, library, about):
+def related(video, library, about, left=None):
     """What comes up next: videos on the same subject, then those this device likes. `library` is in its order already."""
     own, scores = about.get(video.id, {}), {}
     for place, (i, v) in enumerate(library.items()):
         if i != video.id and not v.short:
             scores[i] = (1.2 * sum(x * own[w] for w, x in about.get(i, {}).items() if w in own) + 0.4 * (v.source == video.source != "")
                          + 0.35 * (v.category == video.category) + 0.6 / (1 + place / 30))
-    return sorted((library[i] for i in _mixed(library, scores)), key=lambda v: -v.recommended)
+    return sorted((library[i] for i in _mixed(library, scores)), key=lambda v: (-v.recommended, not fits(v, left)))
 
 
 def _mixed(library, scores):

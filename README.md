@@ -87,7 +87,10 @@ What a video is about comes from the words of its title, not only in English: wh
 - **Only your list.** It changes the order and never adds a video. What you recommend yourself still stands on top, under **From your parents**.
 - **Always a mix.** Other channels keep their turn, new videos go up, and what was already seen, or shown several times and not opened, steps back.
 - **Shorts** do not count for being watched, because they repeat by themselves. Only a like does, so watching many does not bring more of the same.
-- **Private.** The device itself picks the newest 60 signs of this and sends them along when it opens a page. My Videos sorts with them and stores nothing.
+- **The right moment.** What the child is watching just now counts more, and so does what it liked at this time of day on other days (known from the third day on).
+- **It fits the time left.** With a daily limit or video hours, videos that are too long to finish today go to the end, on Home and in Up next.
+- **Not made to keep children watching.** Nothing is chosen because it makes them stay longer.
+- **Private.** The device itself picks the newest 60 signs of this, with the time of each, and sends them along when it opens a page. My Videos sorts with them and stores nothing.
 
 Turn it off under **Settings > Order of videos**: channels then simply take turns, the newest videos first.
 
