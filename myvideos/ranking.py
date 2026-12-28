@@ -33,7 +33,7 @@ def signals(cookie):
 
 
 def words(text):
-    found = (w.rstrip("s") if w.isascii() and len(w) > 3 else w for w in WORD.findall(text.lower()))
+    found = (w.rstrip("s") if w.isascii() and len(w) > 3 else w for w in WORD.findall(text.lower()) if w not in COMMON)
     return {w for w in found if len(w) > 2 and w not in COMMON and not w.isdigit()}
 
 

@@ -80,10 +80,10 @@ Subscriptions belong to a device and never add a channel: only you do that. A ne
 ## What a child sees first
 
 **Recommended for you** on Home, the Shorts and **Up next** put forward what this child likes. They learn from what was watched to the end, watched again, liked, saved or soon left, and from subscriptions.
-What a video is about comes from its title, in any language: who liked a video on the moon sees more on the moon and on astronauts, also from other channels.
+What a video is about comes from the words of its title, not only in English: who liked a video on the moon sees more on the moon and on astronauts, also from other channels.
 
 - **It says why.** Under some videos stands the reason: "Because you liked ...", "New from a channel you follow", "Popular on ...".
-- **Not for me** under a video sends it and others like it to the back. **Continue watching** holds what was not watched to the end.
+- **Not for me** under a video sends it and others like it to the back. **Continue watching** holds what was watched in part.
 - **Only your list.** It changes the order and never adds a video. What you recommend yourself still stands on top, under **From your parents**.
 - **Always a mix.** Other channels keep their turn, new videos go up, and what was already seen, or shown several times and not opened, steps back.
 - **Shorts** do not count for being watched, because they repeat by themselves. Only a like does, so watching many does not bring more of the same.

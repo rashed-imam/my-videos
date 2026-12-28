@@ -322,6 +322,7 @@ class RankingTest(unittest.TestCase):
         self.assertEqual((next(iter(order)), why), ("00000000011", {"00000000011": "Because you liked \u201cRed fire engines\u201d"}))
         self.assertEqual(next(iter(first("00000000004d")[0])), "00000000005")  # in Bengali too
         self.assertEqual(ranking.words("\u09ac\u09bf\u09a1\u09bc\u09be\u09b2 The CATS 2024"), {"\u09ac\u09bf\u09a1\u09bc\u09be\u09b2", "cat"})
+        self.assertEqual(ranking.words("What does this one do for kids"), set())
         self.assertEqual(list(first("00000000002n")[0])[-2:], ["00000000003", "00000000002"])  # "Not for me", and what is like it
         # Shown again and again without being opened: the next one gets its turn
         self.assertEqual(next(iter(first("00000000000l.00000000002w", shown={"00000000001": 8})[0])), "00000000003")

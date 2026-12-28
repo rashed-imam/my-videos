@@ -11,9 +11,10 @@ try { db = JSON.parse(read("myvideos")) || {}; } catch { /* damaged: start again
 const record = (id) => (db[id] ??= {});
 // The newest signals go along with each request, so that the server can sort for this child without remembering anything.
 // Each is a video and a letter: not for me, liked, saved, seen again and again, done, watched, or opened and soon left (see ranking.py)
+const partly = (v) => v.t > Math.min(v.d * 0.3, 120); // less than this means: opened and soon left
 function share() {
   const latest = (v) => Math.max(v.no || 0, v.like || 0, v.save || 0, v.done || 0, v.at || 0);
-  const letter = (v) => (v.no ? "n" : v.like ? "l" : v.save ? "s" : v.n > 1 ? "r" : v.done ? "d" : v.t === 0 || v.t > Math.min(v.d * 0.3, 120) ? "w" : "o");
+  const letter = (v) => (v.no ? "n" : v.like ? "l" : v.save ? "s" : v.n > 1 ? "r" : v.done ? "d" : v.t === 0 || partly(v) ? "w" : "o");
   const ids = Object.keys(db).filter((id) => /^[\w-]{11}$/.test(id) && latest(db[id])).sort((a, b) => latest(db[b]) - latest(db[a]));
   // Watched Shorts only tell what was seen. They are many, so they must not push out what says more
   const passing = (id) => db[id].short && !db[id].like && !db[id].save && !db[id].no;
@@ -307,7 +308,7 @@ function startHome() {
   }
   const returned = comeBack();
   if (!returned) {
-    const open = (v) => !v.short && !v.no && v.d > 90 && v.t > 10 && v.t < v.d * 0.95;
+    const open = (v) => !v.short && !v.no && v.d > 90 && partly(v) && v.t < v.d * 0.95;
     fill(again, Object.keys(db).filter((id) => open(db[id])).sort((a, b) => db[b].at - db[a].at).slice(0, 10));
   }
 
