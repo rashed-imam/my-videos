@@ -80,7 +80,8 @@ Subscriptions belong to a device and never add a channel: only you do that. A ne
 ## What a child sees first
 
 **Recommended for you** on Home, the Shorts and **Up next** put forward what this child likes. They learn from what was watched to the end, watched again, liked, saved or soon left, and from subscriptions.
-What a video is about comes from the words of its title, not only in English: who liked a video on the moon sees more on the moon and on astronauts, also from other channels.
+What a video is about comes from the words of its title and the start of its description, not only in English: who liked a video on the moon sees more on the moon, also from other channels.
+Descriptions are read one by one, every 20 seconds: 3,000 videos take about 17 hours, once. Children never see them.
 
 - **It says why.** Under some videos stands the reason: "Because you liked ...", "New from a channel you follow", "Popular on ...".
 - **Not for me** under a video sends it and others like it to the back. **Continue watching** holds what was watched in part.

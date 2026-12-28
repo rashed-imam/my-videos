@@ -16,10 +16,11 @@ SUBSCRIBED = 3
 FRESH_DAYS = 14
 VARIETY = 0.15  # each further video of a channel steps back a little, so that no channel fills the page
 SUBJECT, CHANNEL, CATEGORY = 2, 0.6, 0.4
-AKIN = 0.5  # what the titles most like a liked one are about counts too: moon, then Artemis, then astronaut
+ABOUT = 0.3  # a word that stands only in the description
 LONE = 0.3  # one word in common may be chance: a lunar delivery and a pizza delivery
 NOW, NOW_MINUTES = 0.5, 90  # what the child is busy with counts more
 HABIT, HABIT_MINUTES, HABIT_DAYS = 1, 90, 3  # so does what it liked at this time of day, once that is known from a few days
+REASONED = 200  # further down nobody asks why
 SOON = 1800  # with less time left than this, the page says that a video still fits
 SHOWN, SHOWN_MOST = 0.1, 0.8  # shown on Home before and not opened: others get a turn
 
@@ -69,20 +70,21 @@ def words(text):
 
 
 def topics(library):
-    """{video: {word: weight}}: what each title is about. Rare words count more; those that a channel puts in every title do not count."""
+    """{video: {word: weight}}: what each video is about, from its title and how its description starts. Rare words count more; those that a channel puts in every title do not count."""
     for known, found in _kept:
         if known is library:
             return found
     titles = {i: words(v.title) - words(v.channel) for i, v in library.items()}
+    texts = {i: titles[i] | words(v.about) - words(v.channel) for i, v in library.items()}
     everywhere, sizes, inside = Counter(), Counter(), Counter()
     for i, v in library.items():
-        everywhere.update(titles[i])
+        everywhere.update(texts[i])
         sizes[v.source] += 1
-        inside.update((v.source, w) for w in titles[i])
+        inside.update((v.source, w) for w in texts[i])
     found = {}
     for i, v in library.items():
-        own = {w: log(len(library) / everywhere[w]) * (1 - inside[v.source, w] / sizes[v.source] if v.source and sizes[v.source] > 5 else 1)
-               for w in titles[i] if everywhere[w] > 1}
+        own = {w: log(len(library) / everywhere[w]) * (1 - inside[v.source, w] / sizes[v.source] if v.source and sizes[v.source] > 5 else 1) * (1 if w in titles[i] else ABOUT)
+               for w in texts[i] if everywhere[w] > 1}
         size = sqrt(sum(x * x for x in own.values()))
         found[i] = {w: x / size for w, x in own.items()} if size else {}
     _kept.insert(0, (library, found))
@@ -97,10 +99,6 @@ def ranked(library, found, subscribed, shown=None, now=None, when=None, left=Non
     if not library or not (found or subscribed):
         return {i: library[i] for i in sorted(library, key=lambda i: not fits(library[i], left))}, {}
     now, shown, about = now or time.time(), shown or {}, topics(library)
-    holders = {}  # {word: videos with it}
-    for i, own in about.items():
-        for w in own:
-            holders.setdefault(w, []).append(i)
     boost, habits = _timely(found, when or {}, now)
     channels, categories, alike = dict.fromkeys(subscribed, SUBSCRIBED), {}, {}
     for n, (vid, letter) in enumerate(found):
@@ -110,12 +108,12 @@ def ranked(library, found, subscribed, shown=None, now=None, when=None, left=Non
             worth = WORTH[letter] * 0.97 ** n * boost.get(vid, 1)
             channels[v.source or v.channel] = channels.get(v.source or v.channel, 0) + worth
             categories[v.category] = categories.get(v.category, 0) + worth
-            for w, x in _with_akin(vid, about, holders).items():
+            for w, x in about[vid].items():
                 alike.setdefault(w, []).append((vid, worth * x))
     channels, categories = ({k: liking(x) for k, x in d.items() if k} for d in (channels, categories))
     seen, follows, usual = dict(reversed(found)), set(subscribed), _usual_views(library)
     letters = dict(found)
-    scores, reasons = {}, {}
+    scores, why = {}, {}
     for i, v in library.items():
         near, shared = {}, 0
         for w, x in about[i].items():
@@ -133,41 +131,32 @@ def ranked(library, found, subscribed, shown=None, now=None, when=None, left=Non
         scores[i] = SUBJECT * topic + CHANNEL * channel + category + 0.6 * fresh + 0.25 * hit - SEEN.get(seen.get(i), 0) - min(SHOWN_MOST, SHOWN * shown.get(i, 0))
         if i in seen:
             continue
-        best = max(near, key=near.get, default=None)
-        why = [(topic if shared > 1 else 0, best and "Like what you watch at this time of day" if best in habits else best and f"Because you {'liked' if letters[best] in 'ls' else 'watched'} \u201c{_short(library[best].title)}\u201d"),
-               (0.9 if v.source in follows and age is not None and age < 7 else 0, "New from a channel you follow"),
-               (channel, f"More from {v.channel}"), (category, f"More {v.category}"), (0.3 * hit, f"Popular on {v.channel}")]
-        strongest = max(why, key=lambda x: x[0])
-        if strongest[0] >= 0.25:
-            reasons[i] = strongest[1]
+        # (how strong it is, how much it moved the video, ...): the reason is what moved it most, if it is strong enough to name
+        why[i] = [(topic, SUBJECT, max(near, key=near.get, default=None)), (0.9 if v.source in follows and age is not None and age < 7 else 0, 0.8, "New from a channel you follow"),
+                  (channel, CHANNEL, f"More from {v.channel}"), (category, 1, f"More {v.category}"), (0.3 * hit, 0.8, f"Popular on {v.channel}")]
     order = _mixed(library, scores)
-    if left is not None:
-        if left < SOON:
-            longer = next((n for n, i in enumerate(order) if not fits(library[i], left)), len(order))
-            for i in order[longer:]:
-                if fits(library[i], left):
-                    reasons.setdefault(i, "Fits the time you have left")
-        order.sort(key=lambda i: not fits(library[i], left))
-    times, few = Counter(), {}
-    for i in order:  # the same words under every video would say nothing
-        if i in reasons and times[reasons[i]] < 2:
-            times[reasons[i]] += 1
-            few[i] = reasons[i]
-    return {i: library[i] for i in order}, few
+    longer = next((n for n, i in enumerate(order) if not fits(library[i], left)), len(order)) if left is not None and left < SOON else len(order)
+    overtook = {i for i in order[longer:] if fits(library[i], left)}
+    order.sort(key=lambda i: not fits(library[i], left))
 
+    def titled(i):
+        return {w for w in words(library[i].title) if w in about[i]}
 
-def _with_akin(vid, about, holders):
-    """The words of a video, and with less weight those of the five titles most like it."""
-    near = Counter()
-    for w, x in about[vid].items():
-        for i in holders[w]:
-            near[i] += x * about[i][w]
-    del near[vid]
-    found = Counter(about[vid])
-    for i, alike in near.most_common(5):
-        for w, x in about[i].items():
-            found[w] += AKIN * alike * x
-    return found
+    def told(i, what):
+        if what not in library:
+            return what
+        if len(titled(i) & titled(what)) < 2:
+            return ""  # a chance word, or only the descriptions: enough to move up, not to claim a reason
+        return "Like what you watch at this time of day" if what in habits else f"Because you {'liked' if letters[what] in 'ls' else 'watched'} \u201c{_short(library[what].title)}\u201d"
+
+    times, reasons = Counter(), {}
+    for i in order[:REASONED]:
+        strong = sorted((x for x in why.get(i, ()) if x[0] >= 0.25 and x[2]), key=lambda x: -x[0] * x[1])
+        reason = next(filter(None, (told(i, what) for _, _, what in strong)), "Fits the time you have left" if i in overtook else "")
+        if reason and times[reason] < 2:  # the same words under every video would say nothing
+            times[reason] += 1
+            reasons[i] = reason
+    return {i: library[i] for i in order}, reasons
 
 
 def related(video, library, about, left=None):

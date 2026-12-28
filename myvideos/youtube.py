@@ -16,6 +16,7 @@ VIDEO_ID = re.compile(r"[\w-]{11}", re.ASCII)
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com"}
 FIELDS = "%(.{id,title,duration,view_count,live_status,availability,timestamp,playlist_channel,playlist_uploader})j"
 LOGO = re.compile(r"https://yt3\.(?:googleusercontent|ggpht)\.com/[\w/-]+", re.ASCII)
+LINKS = re.compile(r"\S*(?:https?:|www\.|#|@)\S*")
 
 
 class YouTubeError(Exception):
@@ -205,10 +206,15 @@ def find_channels(words):
 
 
 def details(vid):
-    """(length in seconds, time it was published, views) of one video; 0 for what YouTube does not say."""
-    found = _yt_dlp("--skip-download", "--no-playlist", "--print", "%(.{duration,timestamp,view_count})j", "--", vid, timeout=120)
+    """(length in seconds, time it was published, views, how its description starts) of one video; 0 or "" for what YouTube does not say."""
+    found = _yt_dlp("--skip-download", "--no-playlist", "--print", "%(.{duration,timestamp,view_count,description})j", "--", vid, timeout=120)
     entry = found[0] if found else {}
-    return int(entry.get("duration") or 0), int(entry.get("timestamp") or 0), int(entry.get("view_count") or 0)
+    return int(entry.get("duration") or 0), int(entry.get("timestamp") or 0), int(entry.get("view_count") or 0), about(entry.get("description") or "")
+
+
+def about(description):
+    """Its first words, without links, names and hashtags: for comparing videos only, never shown."""
+    return " ".join(LINKS.sub(" ", description[:3000]).split())[:300]
 
 
 def watchable(entry):

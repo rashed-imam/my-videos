@@ -16,6 +16,7 @@ WHOLE, SAME, START, INSIDE = 1, 0.9, 0.75, 0.35  # cat; cats for cat; cater for 
 PARTS = re.compile(r"[^\w\s'\u2019\u0300-\u036f\u0900-\u0dff-]+|\s-\s")  # a suggestion never runs over a "|" or ":"
 SHOWN = re.compile(WORD.pattern + r"(?:['\u2019]\w+)?")  # "elmo's", which people also type as "elmos"
 SUGGESTIONS = 8
+FEW = 10
 _kept = []  # the last libraries and their words, as in ranking.topics
 
 
@@ -23,18 +24,18 @@ def tokens(text):
     return WORD.findall(unicodedata.normalize("NFC", text).casefold().replace("'", "").replace("\u2019", ""))
 
 
-def _index(library):
-    """{word: {video: weight}}"""
-    for known, found in _kept:
-        if known is library:
+def _index(library, about=False):
+    """{word: {video: weight}} of titles and channels, or of what descriptions start with."""
+    for known, kind, found in _kept:
+        if known is library and kind == about:
             return found
     found = {}
     for i, v in library.items():
-        for weight, text in ((OTHER, f"{v.channel} {v.category}"), (TITLE, v.title)):  # the title last: it counts
+        for weight, text in ((OTHER, f"{v.channel} {v.category}"), (TITLE, v.title)) if not about else ((OTHER, f"{v.title} {v.about}"),):  # the title last: it counts
             for word in tokens(text):
                 found.setdefault(word, {})[i] = weight
-    _kept.insert(0, (library, found))
-    del _kept[4:]
+    _kept.insert(0, (library, about, found))
+    del _kept[8:]
     return found
 
 
@@ -88,6 +89,8 @@ def find(library, text, order="", liked=None, now=None):
     """(videos, the best first; the words that were searched instead, or ""). `liked`: the same videos in the order this device likes."""
     terms, index, instead = tokens(text)[:12], _index(library), ""
     hits = _hits(terms, library, index)
+    if terms and len(hits) < FEW:  # descriptions help out; in a long list they would only bring what is not meant
+        hits = {**_hits(terms, library, _index(library, about=True)), **hits}
     if terms and not hits:
         fixed = _corrected(terms, index)
         if fixed != terms and (hits := _hits(fixed, library, index)):

@@ -95,7 +95,7 @@ CREATE INDEX IF NOT EXISTS videos_seq ON videos (seq);
 
 NUMBER, TEXT = "INTEGER NOT NULL DEFAULT 0", "TEXT NOT NULL DEFAULT ''"
 ADDED_LATER = {"videos": {"published": NUMBER, "next_details": NUMBER, "recommended": NUMBER, "note": TEXT, "cleared": NUMBER, "views": NUMBER, "kept": NUMBER,
-                          "youtube_views": NUMBER},  # `views` are those of this family
+                          "youtube_views": NUMBER, "about": "TEXT"},  # `about` starts the description, NULL: not asked yet; `views` are those of this family
                "channels": {"logo": TEXT, "counted": NUMBER}}  # the name of its picture, and when the views of all its videos were read
 KEEP_DAYS = 30  # of the watch report
 # What the clean-up removes. Recommended videos stay; age counts only for channel videos, not for a parent's own choices
@@ -146,6 +146,7 @@ class Video:
     source: str = ""
     views: int = 0  # on YouTube; 0 = not known
     logo: str = ""
+    about: str = ""  # how its description starts: only for comparing, children never see it
 
 
 def sees(rule, video):
@@ -248,7 +249,7 @@ class Store:
                 with self.read() as db:
                     rows = db.execute("""
                         SELECT v.id, v.title, COALESCE(c.category, v.category) AS category, v.channel, v.short, v.duration,
-                               v.published, v.recommended, v.note, v.cleared, v.source, v.youtube_views, COALESCE(c.logo, '') AS logo
+                               v.published, v.recommended, v.note, v.cleared, v.source, v.youtube_views, COALESCE(v.about, '') AS about, COALESCE(c.logo, '') AS logo
                         FROM videos v LEFT JOIN channels c ON c.url = v.source
                         WHERE v.state = 'ok' AND v.problem = 0
                         ORDER BY ROW_NUMBER() OVER (PARTITION BY v.source, v.short ORDER BY v.seq DESC), v.seq DESC""").fetchall()
@@ -263,7 +264,7 @@ class Store:
                                and (word := self._checked[1][r["title"]])}
                     self._library = (revision, {
                         r["id"]: Video(r["id"], r["title"] or "Video", r["category"], r["channel"], bool(r["short"]), r["duration"],
-                                       r["published"], r["recommended"], r["note"], r["source"], r["youtube_views"], r["logo"])
+                                       r["published"], r["recommended"], r["note"], r["source"], r["youtube_views"], r["logo"], r["about"])
                         for r in rows if r["id"] not in blocked}, blocked)
             return self._library[1]
 
