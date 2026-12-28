@@ -91,19 +91,24 @@ Turn it off under **Settings > Order of videos**: channels then simply take turn
 
 On the parent page, open **Tasks**. Tick some of the 24 ideas or write your own, for every device or one. Children find them under **Tasks** in the app.
 
-- **How it is measured:** the child taps **I did it**, tells you in a few words how it went, or runs a timer that the server checks. Every task then waits for you on **Home**.
+- **How it is measured:** the child taps **I did it**, tells you in a few words how it went, or runs a timer that the server checks. Every task then waits for you on the **Dashboard**.
 - **You answer** with **Well done** and your own words, or **Not yet** and what is missing. The child sees it within about 20 seconds, on any page.
 - **Reward:** each confirmed task is a star, and stars grow a garden with one bed for each skill. Tasks can also earn extra minutes, which children start themselves. They never run past the end of video hours; what does not fit is kept for later.
 - **Worship and kindness** come without minutes in the ideas: in a [2016 study](https://www.eva.mpg.de/documents/Wiley-Blackwell/Ulber_Extrinsic_ChildDev_2016_2327864.pdf), prizes made young children share less, and praise did not.
 
 The timer cannot see what the child does meanwhile, and "I did it" is a matter of trust: talk about it together. Stars belong to a device, so a new family code starts new gardens outside your home.
 
+## The dashboard
+
+The parent page opens on the **Dashboard**. It shows whether videos are open, the minutes watched today and this week, who is watching now, and what waits for your answer.
+From there you pause everything, give extra time, answer wishes and finished tasks, send a message to every screen, and add a link. The number beside **Dashboard** is what waits for you, on every parent page.
+On a computer the menu stands at the side; on a phone it is a row at the top that you can slide.
+
 ## Time and reminders
 
 - **Time:** a daily limit for each device, video hours, and reminders at 5 minutes left, 1 minute left and after every X minutes. Add a recording of yourself to any of them.
 - **Try a video message:** under **Time > Reminders** press **Try the sample video**, then **Show it now**. It appears on every open screen within 20 seconds, also in the middle of a video.
 - **Paper coupons** (at the end of **Tasks**): a code for a task and its minutes, which works once.
-- **Home:** pause, give extra time, send a message to every screen, and answer what children ask for.
 - **Videos > Blocked words:** hides channel videos by words in the title.
 - **Report:** minutes a day. It remembers which videos were watched only if you turn that on, for 30 days.
 
