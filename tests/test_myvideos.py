@@ -655,7 +655,7 @@ class WebTest(Base):
         self.ask("POST", "/parent/device", {"device": me, "name": "Grandpa", "which": "some", "channel": [CHANNEL, "https://nothing"]})
         self.assertEqual(self.store.settings()["device_lists"], {me: {"channels": [CHANNEL], "singles": False, "shorts": False, "paused": False, "words": []}})
         self.assertEqual(sees(), {C})
-        for path in ("/", "/cards", f"/cards?ids={A},{B},{C},{D}", "/cards?short=1", "/status", "/you", "/shorts"):
+        for path in ("/", "/cards", f"/cards?ids={A},{B},{C},{D}", "/cards?short=1", "/status", "/you", "/shorts", "/subscriptions", "/channel?u=" + CHANNEL):
             page = self.ask("GET", path).text
             for hidden in (A, B, D, "eeeeeeeeeee", ">Shorts</a>"):
                 self.assertNotIn(hidden, page, path)
@@ -675,6 +675,45 @@ class WebTest(Base):
         self.store.save_settings(parent_ips=[me], device_lists={"new": {"channels": [], "singles": False, "shorts": False}})
         self.assertEqual(len(sees()), 5)  # a parent's own device sees everything
         self.assertEqual(self.store.view("::ffff:10.0.0.9"), {})
+
+    def test_subscriptions(self):
+        two = "https://www.youtube.com/@two"
+        rows = [(f"video{n:06}", "One", CHANNEL, 0, n) for n in range(pages.PAGE_SIZE + 1)] + [("ddddddddddd", "<i>Two", two, 0, 90), ("eeeeeeeeeee", "<i>Two", two, 1, 91)]
+        with self.store.write() as db:
+            db.executemany("INSERT INTO channels (url) VALUES (?)", [(CHANNEL,), (two,)])
+            db.executemany("INSERT INTO videos (id, title, channel, source, short, seq, published) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?5)", rows)
+        me, page = "127.0.0.1", lambda path="/subscriptions": self.ask("GET", path).text
+        self.assertNotIn("data-id", page())  # every channel is offered, none is chosen yet
+        self.assertEqual(page().count("class=\"subscribe\""), 2)
+        self.assertIn("&lt;i&gt;Two", page())
+        revision = self.store.revision()
+        self.assertEqual(self.ask("POST", "/subscribe", {"channel": two, "on": 1}).status, 200)
+        self.assertEqual(self.store.revision(), revision)  # nobody has to load the library again
+        self.assertIn("ddddddddddd", page())
+        self.assertIn("eeeeeeeeeee", page())
+        self.assertNotIn("video000001", page())
+        for vid in ("ddddddddddd", "eeeeeeeeeee"):
+            self.assertIn('aria-pressed="true">Subscribed', page(f"/watch/{vid}"))
+        self.assertIn('aria-pressed="false">Subscribe<', page("/watch/video000001"))
+        self.assertIn('aria-pressed="false" hidden', page(f"/watch/{A}"))  # added by a parent: it has no channel here
+        self.ask("POST", "/subscribe", {"channel": CHANNEL, "on": 1})
+        self.assertLess(page().index("ddddddddddd"), page().index("video000040"))  # by date
+        # A channel's page shows all of its videos, in parts
+        first = page(f"/channel?u={CHANNEL}")
+        self.assertIn("video000040", first)
+        self.assertNotIn("video000000", first)
+        self.assertIn("from=40", first)
+        self.assertIn("video000000", page(f"/channel?u={CHANNEL}&from=40"))
+        # What a device may not see is not there, whatever it asked for before
+        self.store.save_settings(device_lists={me: {"channels": [CHANNEL], "singles": True, "shorts": False}})
+        self.assertNotIn("Two", page())
+        self.assertEqual(self.ask("GET", f"/channel?u={two}").status, 404)
+        self.assertEqual(self.ask("POST", "/subscribe", {"channel": two, "on": 1}).status, 404)
+        self.assertEqual(self.ask("POST", "/subscribe", {"channel": "https://evil.com", "on": 1}).status, 404)
+        self.ask("POST", "/subscribe", {"channel": CHANNEL, "on": 0})
+        self.assertEqual(self.store.subscriptions(me), [two])
+        self.store.remove_channels([two])
+        self.assertEqual(self.store.subscriptions(me), [])
 
     def test_rules_for_devices(self):
         me, other = "127.0.0.1", "10.0.0.9"

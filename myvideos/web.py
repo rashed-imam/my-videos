@@ -227,10 +227,17 @@ class Handler(BaseHTTPRequestHandler):
                 # app.js opens it: the Android app checks each /watch/ address it opens, but does not see redirects
                 return self.send(pages.layout(f'<a class="go" href="/watch/{first.id}">Open Shorts</a>', "", library))
             return self.send(pages.layout(pages.message("No Shorts yet", "Ask a parent to add some."), "shorts-empty", library))
+        if route == "/subscriptions":
+            return self.send(pages.subscriptions(library, self.store.subscriptions(self.viewer)))
+        if route == "/channel":
+            url = self.query.get("u", "")
+            if videos := pages.channels(library).get(url):
+                return self.send(pages.channel(url, videos, url in self.store.subscriptions(self.viewer), pages.number(self.query.get("from")), library))
+            return self.not_found(library)
         if route.startswith("/watch/"):
             video = library.get(route.removeprefix("/watch/"))
             if video:
-                return self.send(pages.watch(video, library, f"{self.scheme}://{self.host}"))
+                return self.send(pages.watch(video, library, f"{self.scheme}://{self.host}", self.store.subscriptions(self.viewer)))
         return self.not_found(library)
 
     def access(self):
@@ -471,6 +478,11 @@ class Handler(BaseHTTPRequestHandler):
                 row = next((c for c in self.store.coupons() if str(c["at"]) == field("task")), None)
                 text, coupon = (f"I did it: {row['task']}", row["code"]) if row else ("", "")
             return self.send(json.dumps({"sent": bool(text) and self.store.ask(self.viewer, text, coupon)}), kind="application/json")
+        if self.route == "/subscribe":
+            if field("channel") not in pages.channels(self.library()):  # only what this device sees
+                return self.send("No such channel", 404)
+            self.store.subscribe(self.viewer, field("channel"), field("on") == "1")
+            return self.send("ok", kind="text/plain")
         if self.route == "/task":
             return self.task(field)
         if self.route == "/redeem":

@@ -67,6 +67,25 @@ $$("[data-act]").forEach((button) => {
   };
 });
 
+// Subscriptions are kept on the server, for each device
+const paintSubscribe = (button, on) => { button.setAttribute("aria-pressed", on); button.textContent = on ? "Subscribed" : "Subscribe"; };
+$$(".subscribe").forEach((button) => {
+  button.onclick = async () => {
+    const { channel } = button.dataset, on = button.getAttribute("aria-pressed") !== "true";
+    paintSubscribe(button, on);
+    button.disabled = true;
+    try {
+      const reply = await fetch("/subscribe", { method: "POST", body: new URLSearchParams({ channel, on: on ? 1 : 0 }) });
+      if (!reply.ok) throw new Error(reply.status);
+      button.dispatchEvent(new CustomEvent("subscribed", { detail: { channel, on } }));
+      toast(on ? "Added to Subscriptions" : "Removed from Subscriptions");
+    } catch {
+      if (button.dataset.channel === channel) paintSubscribe(button, !on);
+      toast("Can't save it. Check the Wi-Fi.");
+    } finally { button.disabled = false; }
+  };
+});
+
 // Wishes for the parents ---------------------------------------------------
 async function ask(text, task = "") {
   try {
@@ -408,6 +427,11 @@ function startWatch() {
 // A layer over the player catches every touch: swipe to move, tap to pause or play.
 function startShorts() {
   const stage = $(".stage"), track = $(".track"), layer = $(".swipe"), like = $("[data-act=like]");
+  const subscribe = $(".subscribe"), subscribed = new Set(JSON.parse(stage.dataset.subs));
+  subscribe.addEventListener("subscribed", ({ detail: { channel, on } }) => {
+    subscribed[on ? "add" : "delete"](channel);
+    paintSubscribe(subscribe, subscribed.has(subscribe.dataset.channel)); // another Short may be here by now
+  });
   const ids = stage.dataset.ids.split(",");
   let at = ids.indexOf($("iframe").dataset.id), drag = null, finish = null, moved = false, wheelAt = 0, late;
   let before = $(".before"), cover = $(".cover"), after = $(".after");
@@ -432,6 +456,11 @@ function startShorts() {
       const info = infos.get(ids[at]);
       if (!info) return;
       $(".bar .info").replaceWith(info);
+      const { channel } = info.dataset, link = $(".to-channel");
+      if (channel) link.href = `/channel?${new URLSearchParams({ u: channel })}`; else link.removeAttribute("href");
+      subscribe.hidden = !channel;
+      subscribe.dataset.channel = channel;
+      paintSubscribe(subscribe, subscribed.has(channel));
       document.title = $(".title", info).textContent;
     };
     paint();
