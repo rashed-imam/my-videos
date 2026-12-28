@@ -218,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps({"ok": True, "videos": len(self.store.library()), "filter": self.alive("filter")}), kind="application/json")
         if route.startswith("/clip/"):
             return self.clip(route.removeprefix("/clip/"))
+        if route.startswith("/logo/"):
+            return self.logo(route.removeprefix("/logo/"))
         if route == "/certificate":
             return self.certificate()
         if route == "/parent" or route.startswith("/parent/"):
@@ -330,6 +332,12 @@ class Handler(BaseHTTPRequestHandler):
             data, status = data[start:end + 1], 206
         self.send(data, status, kind=saved["type"], headers=headers, cache="private, max-age=86400")
 
+    def logo(self, name):
+        found = self.store.logo(name)
+        if not found:
+            return self.send("", 404)
+        self.send(found["picture"], kind=found["kind"], cache="private, max-age=31536000, immutable")  # a new logo has a new name
+
     def not_found(self, library=None):
         self.send(pages.layout(pages.message("This video is not here", "It may have been removed."), "", library), 404)
 
@@ -365,6 +373,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(pages.parent_home(self.overview(), self.report(), self.settings, self.devices(), self.store.requests(), self.store.sent_tasks(), notice, bad))
         if self.route.startswith("/parent/clip/"):  # the same recording for a parent whose device has no family code
             return self.clip(self.route.removeprefix("/parent/clip/"))
+        if self.route.startswith("/parent/logo/"):
+            return self.logo(self.route.removeprefix("/parent/logo/"))
         if self.route == "/parent/pulse":
             return self.send(json.dumps({"requests": [r["id"] for r in self.store.requests()] + [f"task {d['id']} {d['at']}" for d in self.store.sent_tasks()]}), kind="application/json")
         if self.route == "/parent/add":

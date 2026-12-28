@@ -14,7 +14,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 VIDEO_ID = re.compile(r"[\w-]{11}", re.ASCII)
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com"}
-FIELDS = "%(.{id,title,duration,live_status,availability,timestamp,playlist_channel,playlist_uploader})j"
+FIELDS = "%(.{id,title,duration,view_count,live_status,availability,timestamp,playlist_channel,playlist_uploader})j"
+LOGO = re.compile(r"https://yt3\.(?:googleusercontent|ggpht)\.com/[\w/-]+", re.ASCII)
 
 
 class YouTubeError(Exception):
@@ -166,15 +167,27 @@ def _yt_dlp(*options, timeout):
 
 
 def list_tab(channel, tab, limit=0):
-    """Entries of a channel's "videos" or "shorts" tab, newest first. Shorts come without date and length."""
+    """Entries of a channel's "videos" or "shorts" tab, newest first. Shorts come without date, length and views."""
     options = ["--playlist-end", str(limit)] if limit else []
     try:
-        return _yt_dlp("--flat-playlist", "--extractor-args", "youtubetab:approximate_date", "--print", FIELDS, *options,
-                       "--", quote(f"{channel}/{tab}", safe=":/@"), timeout=1800)
+        found = _yt_dlp("--flat-playlist", "--extractor-args", "youtubetab:approximate_date", "--print", FIELDS,
+                        "--print", "playlist:%(.{thumbnails})j", *options,
+                        "--", quote(f"{channel}/{tab}", safe=":/@"), timeout=1800)
+        logo = next((t["url"] for e in found for t in e.get("thumbnails") or () if t.get("id") == "avatar_uncropped" and LOGO.match(t.get("url") or "")), "")
+        return [{**e, "logo": logo} for e in found if e.get("id")]
     except YouTubeError as e:
         if "does not have a" in str(e):
             return []  # for example, a channel without Shorts
         raise
+
+
+def read_logo(address):
+    """(type, picture) in a small size. Raises OSError when there is none."""
+    with urllib.request.build_opener(_NoRedirect).open(LOGO.match(address)[0] + "=s176-c-k-c0x00ffffff-no-rj", timeout=15) as reply:
+        kind, data = reply.headers.get_content_type(), reply.read(MAX_LIST + 1)
+    if kind not in ("image/jpeg", "image/png", "image/webp") or len(data) > MAX_LIST:
+        raise OSError(f"Not a small picture: {kind}")
+    return kind, data
 
 
 def find_channels(words):
@@ -192,10 +205,10 @@ def find_channels(words):
 
 
 def details(vid):
-    """(length in seconds, time it was published) of one video; 0 for what YouTube does not say."""
-    found = _yt_dlp("--skip-download", "--no-playlist", "--print", "%(.{duration,timestamp})j", "--", vid, timeout=120)
+    """(length in seconds, time it was published, views) of one video; 0 for what YouTube does not say."""
+    found = _yt_dlp("--skip-download", "--no-playlist", "--print", "%(.{duration,timestamp,view_count})j", "--", vid, timeout=120)
     entry = found[0] if found else {}
-    return int(entry.get("duration") or 0), int(entry.get("timestamp") or 0)
+    return int(entry.get("duration") or 0), int(entry.get("timestamp") or 0), int(entry.get("view_count") or 0)
 
 
 def watchable(entry):

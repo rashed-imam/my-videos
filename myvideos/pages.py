@@ -158,25 +158,35 @@ def byline(v):
     return DOT.join(x for x in (v.channel, v.category) if x) or "My Videos"
 
 
-def when(v):
-    return f"{DOT}{ago(v.published)}" if v.published else ""
+def short_number(n):
+    """1234567 is "1.2M", as on YouTube."""
+    for size, unit in ((10 ** 9, "B"), (10 ** 6, "M"), (1000, "K")):
+        if n >= size:
+            return f"{n // (size // 10) / 10:g}{unit}" if n < 10 * size else f"{n // size}{unit}"
+    return str(n)
 
 
-def avatar(name):
+def facts(v):
+    return DOT.join(x for x in (f"{short_number(v.views)} view{'' if v.views == 1 else 's'}" if v.views else "", ago(v.published)) if x)
+
+
+def avatar(name, logo="", folder="/logo/"):
+    if logo:
+        return f'<div class="avatar"><img src="{folder}{logo}" alt="" loading="lazy" decoding="async"></div>'
     return f'<div class="avatar tone{sum(name.encode()) % 6}" aria-hidden="true">{h(name[0].upper())}</div>'
 
 
 def about(v, title=True):
     line = byline(v)
     source = f' data-channel="{h(v.source)}"' if v.short else ""  # app.js needs it when a Short is swiped in
-    return (f'<div class="info"{source}>{avatar(v.channel or line)}'
-            f'<div>{f"<div class=title>{h(v.title)}</div>" if title else ""}<div class="dim">{h(line)}{when(v)}</div></div></div>')
+    return (f'<div class="info"{source}>{avatar(v.channel or line, v.logo)}'
+            f'<div>{f"<div class=title>{h(v.title)}</div>" if title else ""}<div class="dim"><span class="who">{h(v.channel or line)}</span>{f"<span>{facts(v)}</span>" if facts(v) else ""}</div></div></div>')
 
 
 def card(v, compact=False, note=False):
     length = f"<time>{duration(v.duration)}</time>" if v.duration else ""
     return (f'<a href="/watch/{v.id}" data-id="{v.id}"><div class="pic"><img class="thumb" src="https://i.ytimg.com/vi/{v.id}/mqdefault.jpg" '
-            f'alt="" loading="lazy" decoding="async">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{ago(v.published)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
+            f'alt="" loading="lazy" decoding="async">{length}</div>{f"<div class=title>{h(v.title)}</div><div class=dim>{facts(v)}</div>" if compact else about(v)}{f"<div class=note>{h(v.note)}</div>" if note and v.note else ""}</a>')
 
 
 def channels(library):
@@ -248,11 +258,12 @@ def subscriptions(library, chosen):
     every = channels(library)
     mine = [url for url in chosen if url in every]
     names = {url: channel_name(url, videos) for url, videos in every.items()}
-    faces = "".join(f'<a href="{channel_url(url)}">{avatar(names[url])}<span>{h(names[url])}</span></a>' for url in mine)
+    faces_of = {url: avatar(names[url], videos[0].logo) for url, videos in every.items()}
+    faces = "".join(f'<a href="{channel_url(url)}">{faces_of[url]}<span>{h(names[url])}</span></a>' for url in mine)
     # The newest first; all of them wait on the channels' own pages
     latest = sorted((v for url in mine for v in every[url] if not v.short), key=lambda v: -v.published)[:PAGE_SIZE]
     new_shorts = [v for v in library.values() if v.short and v.source in mine][:UP_NEXT]
-    rows = "".join(f'<li>{avatar(names[url])}<div><a href="{channel_url(url)}"><b>{h(names[url])}</b><span class="dim">{count(every[url])}</span></a></div>{subscribe(url, url in mine)}</li>'
+    rows = "".join(f'<li>{faces_of[url]}<div><a href="{channel_url(url)}"><b>{h(names[url])}</b><span class="dim">{count(every[url])}</span></a></div>{subscribe(url, url in mine)}</li>'
                    for url in sorted(every, key=lambda url: names[url].lower()))
     top = (f'<div class="faces">{faces}<a href="#all"><div class="avatar more-channels" aria-hidden="true">+</div><span>All channels</span></a></div><div class="grid">{"".join(map(card, latest))}</div>{shorts_shelf(new_shorts)}' if mine else
            message("Your favourite channels", "Subscribe to a channel, and its newest videos wait for you here.", link=False) if every else
@@ -265,7 +276,7 @@ def channel(url, videos, subscribed, start, library):
     category = f"{h(videos[0].category)}{DOT}" if videos[0].category else ""
     older = f'<p class="message older"><a href="{channel_url(url)}&amp;from={start + PAGE_SIZE}">Older videos</a></p>' if len(full) > start + PAGE_SIZE else ""
     return layout(
-        f'<div class="channel-head">{avatar(name)}<div><h1>{h(name)}</h1><p class="dim">{category}{count(videos)}</p>{subscribe(url, subscribed)}</div></div>'
+        f'<div class="channel-head">{avatar(name, videos[0].logo)}<div><h1>{h(name)}</h1><p class="dim">{category}{count(videos)}</p>{subscribe(url, subscribed)}</div></div>'
         f'{"" if start else shorts_shelf(videos[:500])}<div class="grid">{"".join(map(card, full[start:start + PAGE_SIZE]))}</div>{older}', "channel", library, name)
 
 
@@ -778,7 +789,7 @@ def _channel_row(c):
         details.append('<span class="reading">reading now</span>')
     error = (f'<span class="error">{h(c["error"])}</span>{_button("/parent/channel", "Try again", one=c["url"], do="again")}') if c["error"] else ""
     return (f'<li data-name="{h((c["name"] + " " + c["url"] + " " + c["category"]).lower())}"><label><input type="checkbox" name="url" value="{url}" form="chosen">'
-            f'<span><b>{name}</b><span class="dim">{DOT.join(details)}</span></span></label>{error}'
+            f'{avatar(c["name"] or name, c["logo"], "/parent/logo/")}<span><b>{name}</b><span class="dim">{DOT.join(details)}</span></span></label>{error}'
             f'<details><summary aria-label="Change {name}">Change</summary><form method="post" action="/parent/channel" class="stack"><input type="hidden" name="one" value="{url}">'
             f'<label>Category<input name="category" value="{h(c["category"])}" maxlength="40" list="categories" placeholder="None" autocomplete="off"></label>'
             f'{_choice("max_items", "How many videos", c["max_items"], LIMITS)}<div class="inline wrap"><button name="do" value="save">Save</button>'
@@ -824,7 +835,7 @@ SHOW = {"ok": "Shown", "picked": "Recommended", "blocked": "Blocked", "pending":
 
 
 def _video_row(v, word=""):
-    facts = [v["channel"] or "Added by you", "Short" if v["short"] else "", duration(v["duration"]) if v["duration"] else "", ago(v["published"]),
+    facts = [v["channel"] or "Added by you", "Short" if v["short"] else "", duration(v["duration"]) if v["duration"] else "", f"{short_number(v['youtube_views'])} views" if v["youtube_views"] else "", ago(v["published"]),
              f"Watched {v['views']}\u00d7" if v["views"] else "", f"Blocked word: {word}" if word else ""]
     details = h(DOT.join(filter(None, facts)))
     pick = ""

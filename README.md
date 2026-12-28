@@ -74,6 +74,7 @@ and a message slides in on every open page or app within about 20 seconds. **Rec
 
 Under **Subscriptions** a child sees every channel this device may show and subscribes to favourites. Their newest videos are then on one page, the newest first.
 **Subscribe** is also under each video and Short, and a tap on the channel's name opens the channel with all of its videos.
+Channels show their logo, and videos how often they were watched on YouTube. Views of a channel's newest videos are read every hour, older ones once a month; for Shorts they fill in one by one, which can take some hours after a long list was added.
 Subscriptions belong to a device and never add a channel: only you do that. A new family code starts with none outside your home.
 
 ## What a child sees first
