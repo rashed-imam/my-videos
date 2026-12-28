@@ -94,6 +94,17 @@ What a video is about comes from the words of its title, not only in English: wh
 
 Turn it off under **Settings > Order of videos**: channels then simply take turns, the newest videos first.
 
+## Search
+
+Search works as on YouTube, but only in your list; nothing is asked of YouTube.
+
+- **Suggestions while typing** come from the titles and channels this device may see. Before that, its own last searches show; × removes one.
+- **Typing mistakes** are forgiven: "pengiun" shows results for "penguins".
+- **Results** show the channel of that name first, then videos and Shorts, by best match, newest or most viewed.
+- **Nothing found?** One tap asks a parent to add it.
+
+The last searches stay on the device. My Videos does not store what was searched.
+
 ## Tasks that help children grow
 
 On the parent page, open **Tasks**. Tick some of the 24 ideas or write your own, for every device or one. Children find them under **Tasks** in the app.

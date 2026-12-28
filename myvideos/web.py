@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import pages, ranking, rules, tasks
+from . import pages, ranking, rules, search, tasks
 from .db import DEFAULTS, Store, day, next_cleanup
 from .youtube import VIDEO_ID, YouTubeError, find_channels, read_github, read_list
 
@@ -151,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
                 sent = ""
             shown = dict(last["shown"]) if last else {}
             library, reasons = ranking.ranked(library, ranking.signals(sent), self.store.subscriptions(self.viewer), shown, when=ranking.times(sent), left=left)
-            if reasons:
+            if reasons and self.route == "/":
                 for vid in [i for i, v in library.items() if not v.short][:8]:
                     shown[vid] = shown.get(vid, 0) + 1
             while len(self.orders) >= 50:  # the memory of a small server
@@ -238,13 +238,23 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/status":
             return self.send(json.dumps(self.status(is_open, left)), kind="application/json")
         if not is_open:
+            if route == "/suggest":
+                return self.send("[]", kind="application/json")
             return self.send("" if route == "/cards" else pages.closed(rules.for_device(self.settings, self.viewer), limit_reached=rules.is_open(self.settings, client=self.viewer), tasks=self.store.coupons(), library=self.library()))
         library, reasons = self.in_order(self.library(), left)
+        words = self.query.get("q", "").strip()[:100]
+        if route == "/suggest":
+            return self.send(json.dumps(search.suggest(self.library(), words)), kind="application/json")
+        if route == "/" and words:  # the address of a search before 2.10
+            return self.redirect("/results?" + urlencode({"q": words}))
+        found, instead = search.find(self.library(), words, self.query.get("sort", ""), library) if words and route in ("/results", "/cards") else (None, "")
+        if route == "/results":
+            return self.send(pages.results(library, self.query, self.store.subscriptions(self.viewer), found, instead)) if words else self.redirect("/")
         if route == "/":
             # Going back shows the kept copy at once; app.js then asks whether videos are still open. Other visits fetch it anew
             return self.send(pages.home(library, reasons), cache="private, no-cache")
         if route == "/cards":
-            return self.send(pages.cards(library, self.query, reasons))
+            return self.send(pages.cards(library, self.query, reasons, found))
         if route == "/you":
             return self.send(pages.you(library, self.store.coupons()))
         if route == "/shorts":

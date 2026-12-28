@@ -61,12 +61,54 @@ function decorate() {
 
 // Header -------------------------------------------------------------------
 const search = $(".search");
-search.value = new URLSearchParams(location.search).get("q") || "";
-if (search.value) document.body.classList.add("searching");
-$(".find").onclick = () => {
-  if (document.body.classList.toggle("searching")) search.focus();
-  else if (search.value) { search.value = ""; search.dispatchEvent(new Event("input")); }
-};
+const query = new URLSearchParams(location.search), asked = page === "results" ? query.get("q") : "";
+search.value = asked;
+if (asked) document.body.classList.add("searching");
+$(".find").onclick = () => { if (document.body.classList.toggle("searching")) search.focus(); };
+
+// While someone types: what this device searched before, then words from titles it may see. Nothing is asked of YouTube
+{
+  const hints = $(".hints"), form = search.form;
+  let old = [], run = 0, wait;
+  try { old = JSON.parse(read("searches")) || []; } catch { /* damaged: start again */ }
+  const keep = (list) => { old = list.slice(0, 20); write("searches", JSON.stringify(old)); };
+  if (asked) keep([asked, ...old.filter((words) => words !== asked)]);
+  const make = (tag, parts) => Object.assign(document.createElement(tag), parts);
+  const hide = () => { run++; clearTimeout(wait); hints.hidden = true; };
+  const paint = (mine, found) => {
+    hints.replaceChildren(...[...mine, ...found.filter((words) => !mine.includes(words))].slice(0, 10).map((words) => {
+      const row = make("li", { className: mine.includes(words) ? "old" : "" });
+      row.append(make("a", { href: `/results?${new URLSearchParams({ q: words })}`, textContent: words }));
+      const side = mine.includes(words) ? make("button", { type: "button", textContent: "\u00d7", ariaLabel: `Remove ${words}`, onclick: () => { keep(old.filter((other) => other !== words)); search.focus(); update(); } })
+        : make("button", { type: "button", textContent: "\u2196", ariaLabel: `Write ${words}`, onclick: () => { search.value = `${words} `; search.focus(); update(); } });
+      row.append(side);
+      return row;
+    }));
+    hints.hidden = !hints.children.length;
+  };
+  const update = async () => {
+    const mine = ++run, typed = search.value.trim().toLowerCase();
+    const before = old.filter((words) => words.toLowerCase().startsWith(typed)).slice(0, typed ? 3 : 10);
+    if (!typed) return paint(before, []);
+    try {
+      const found = JSON.parse(await getText(`/suggest?${new URLSearchParams({ q: typed })}`));
+      if (mine === run) paint(before, found);
+    } catch { if (mine === run) paint(before, []); }
+  };
+  search.oninput = () => { clearTimeout(wait); wait = setTimeout(update, 120); };
+  search.onfocus = update;
+  form.addEventListener("focusout", (e) => { if (!form.contains(e.relatedTarget)) hide(); });
+  hints.onmousedown = (e) => e.preventDefault(); // a click must not close the list before it counts
+  form.onkeydown = (e) => {
+    if (e.key === "Escape") return hide();
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], links = $$("a", hints);
+    if (!step || hints.hidden || !links.length) return;
+    e.preventDefault();
+    const next = links.indexOf(document.activeElement) + step;
+    (next < 0 ? search : links[Math.min(next, links.length - 1)]).focus();
+  };
+  form.onsubmit = (e) => { if (!search.value.trim()) e.preventDefault(); };
+}
 
 $$("[data-act]").forEach((button) => {
   const key = button.dataset.act;
@@ -222,14 +264,14 @@ setInterval(checkTime, 20000);
 document.addEventListener("visibilitychange", checkTime);
 checkTime();
 
-// Home ---------------------------------------------------------------------
+// Home and search results --------------------------------------------------
 function startHome() {
   const chips = $$(".chips button"), grid = $(".grid"), none = $(".none"), more = $(".more"), picks = $(".front"), again = $(".again");
   if (!grid) return;
-  let shelf = $(".shorts-shelf"), row = $(".shelf", shelf);
+  let shelf = $(".shorts-shelf"), row = shelf && $(".shelf", shelf);
   const size = Number(more.dataset.size);
-  let category = "", from = size, run = 0, busy = false, wait;
-  const get = (extra) => getText(`/cards?${new URLSearchParams({ q: search.value.trim(), c: category, ...extra })}`);
+  let category = "", from = size, run = 0, busy = false;
+  const get = (extra) => getText(`/cards?${new URLSearchParams({ q: asked, sort: query.get("sort") || "", c: category, ...extra })}`);
 
   const settle = () => { grid.classList.remove("waiting"); $$(".bone", grid).forEach((bone) => bone.remove()); };
 
@@ -240,7 +282,7 @@ function startHome() {
     const slow = setTimeout(() => { settle(); grid.classList.add("waiting"); grid.insertAdjacentHTML("beforeend", bones(8)); }, 150);
     try {
       const [videos, shorts] = await Promise.all([get({}), get({ short: 1 })]);
-      if (mine !== run) return; // a newer search has started
+      if (mine !== run) return; // another category was chosen
       $$(":scope > a", grid).forEach((card) => card.remove());
       grid.insertAdjacentHTML("beforeend", videos);
       const first = $(":scope > a", grid);
@@ -248,12 +290,12 @@ function startHome() {
       row.innerHTML = shorts;
       row.scrollLeft = 0;
       shelf.hidden = !shorts;
-      picks.hidden = Boolean(category || search.value.trim());
+      picks.hidden = Boolean(category);
       none.hidden = Boolean(videos || shorts);
       more.hidden = !videos;
       from = size;
       decorate();
-    } catch { if (mine === run) toast("Can't search right now. Check the Wi-Fi."); }
+    } catch { if (mine === run) toast("Can't load the videos. Check the Wi-Fi."); }
     finally { clearTimeout(slow); if (mine === run) { busy = false; settle(); } }
   }
 
@@ -281,25 +323,26 @@ function startHome() {
   // Back from a video: the same cards at the same place, also those that came while scrolling
   const copy = (box) => box.innerHTML.replace(/<i style="[^"]*"/g, "<i"); // the page allows no styles in HTML; decorate() sets them again
   history.scrollRestoration = "manual";
+  const key = page + location.search;
   addEventListener("pagehide", () => {
-    clearTimeout(wait);
     settle();
-    const kept = { category, from, q: search.value, y: scrollY, more: more.hidden, none: none.hidden, shelf: shelf.hidden, picks: picks.hidden, again: again.hidden ? "" : copy($(".shelf", again)) };
+    const kept = { key, category, from, y: scrollY, more: more.hidden };
+    if (page === "home") Object.assign(kept, { none: none.hidden, shelf: shelf.hidden, picks: picks.hidden, again: again.hidden ? "" : copy($(".shelf", again)) });
     kept.grid = copy(grid); // a new copy of the page may be in another order
-    try { sessionStorage.setItem("home", JSON.stringify(kept)); } catch { sessionStorage.removeItem("home"); }
+    try { sessionStorage.setItem(page, JSON.stringify(kept)); } catch { sessionStorage.removeItem(page); }
   });
   function comeBack() {
     let kept;
-    try { kept = JSON.parse(sessionStorage.getItem("home")); } catch { /* storage is off */ }
-    if (!kept || performance.getEntriesByType("navigation")[0]?.type !== "back_forward") return false;
+    try { kept = JSON.parse(sessionStorage.getItem(page)); } catch { /* storage is off */ }
+    if (kept?.key !== key || performance.getEntriesByType("navigation")[0]?.type !== "back_forward") return false;
     if (kept.grid) {
       grid.innerHTML = kept.grid;
-      shelf = $(".shorts-shelf"); row = $(".shelf", shelf);
       ({ category, from } = kept);
-      search.value = kept.q;
-      document.body.classList.toggle("searching", Boolean(kept.q));
-      [more.hidden, none.hidden, shelf.hidden] = [kept.more, kept.none, kept.shelf];
-      picks.hidden = kept.picks;
+      more.hidden = kept.more;
+    }
+    if (kept.grid && page === "home") {
+      shelf = $(".shorts-shelf"); row = $(".shelf", shelf);
+      [none.hidden, shelf.hidden, picks.hidden] = [kept.none, kept.shelf, kept.picks];
       if (kept.again) { $(".shelf", again).innerHTML = kept.again; again.hidden = false; }
       chips.forEach((chip) => chip.setAttribute("aria-pressed", chip.value === category));
     }
@@ -308,14 +351,12 @@ function startHome() {
     return true;
   }
   const returned = comeBack();
-  if (!returned) {
+  if (!returned && page === "home") {
     const open = (v) => !v.short && !v.no && v.d > 90 && partly(v) && v.t < v.d * 0.95;
     fill(again, Object.keys(db).filter((id) => open(db[id])).sort((a, b) => db[b].at - db[a].at).slice(0, 10));
   }
 
   new IntersectionObserver((seen) => { if (seen[0].isIntersecting) loadMore(); }, { rootMargin: "1500px" }).observe(more);
-  search.form.onsubmit = (e) => { e.preventDefault(); search.blur(); };
-  search.oninput = () => { clearTimeout(wait); wait = setTimeout(show, 200); };
   chips.forEach((chip) => {
     chip.onclick = () => {
       category = chip.value;
@@ -324,7 +365,6 @@ function startHome() {
       show();
     };
   });
-  if (search.value && !returned) show();
 }
 
 // A row of videos that only this device knows about
@@ -605,5 +645,5 @@ function startShorts() {
 
 if (navigator.userAgent.includes("MyVideosApp")) $(".app-settings")?.removeAttribute("hidden");
 if ($("a.go")) location.replace($("a.go").href);
-({ home: startHome, you: startYou, watching: startWatch, shorts: startShorts })[page]?.();
+({ home: startHome, results: startHome, you: startYou, watching: startWatch, shorts: startShorts })[page]?.();
 decorate();
