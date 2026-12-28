@@ -16,7 +16,7 @@ SUBSCRIBED = 3
 FRESH_DAYS = 14
 VARIETY = 0.15  # each further video of a channel steps back a little, so that no channel fills the page
 SUBJECT, CHANNEL, CATEGORY = 2, 0.6, 0.4
-AKIN = 0.5  # what the titles most like a liked one are about counts too: moon, then Artemis, then astronaut
+ABOUT = 0.3  # a word that stands only in the description
 LONE = 0.3  # one word in common may be chance: a lunar delivery and a pizza delivery
 NOW, NOW_MINUTES = 0.5, 90  # what the child is busy with counts more
 HABIT, HABIT_MINUTES, HABIT_DAYS = 1, 90, 3  # so does what it liked at this time of day, once that is known from a few days
@@ -69,20 +69,21 @@ def words(text):
 
 
 def topics(library):
-    """{video: {word: weight}}: what each title is about. Rare words count more; those that a channel puts in every title do not count."""
+    """{video: {word: weight}}: what each video is about, from its title and how its description starts. Rare words count more; those that a channel puts in every title do not count."""
     for known, found in _kept:
         if known is library:
             return found
     titles = {i: words(v.title) - words(v.channel) for i, v in library.items()}
+    texts = {i: titles[i] | words(v.about) - words(v.channel) for i, v in library.items()}
     everywhere, sizes, inside = Counter(), Counter(), Counter()
     for i, v in library.items():
-        everywhere.update(titles[i])
+        everywhere.update(texts[i])
         sizes[v.source] += 1
-        inside.update((v.source, w) for w in titles[i])
+        inside.update((v.source, w) for w in texts[i])
     found = {}
     for i, v in library.items():
-        own = {w: log(len(library) / everywhere[w]) * (1 - inside[v.source, w] / sizes[v.source] if v.source and sizes[v.source] > 5 else 1)
-               for w in titles[i] if everywhere[w] > 1}
+        own = {w: log(len(library) / everywhere[w]) * (1 - inside[v.source, w] / sizes[v.source] if v.source and sizes[v.source] > 5 else 1) * (1 if w in titles[i] else ABOUT)
+               for w in texts[i] if everywhere[w] > 1}
         size = sqrt(sum(x * x for x in own.values()))
         found[i] = {w: x / size for w, x in own.items()} if size else {}
     _kept.insert(0, (library, found))
@@ -97,10 +98,6 @@ def ranked(library, found, subscribed, shown=None, now=None, when=None, left=Non
     if not library or not (found or subscribed):
         return {i: library[i] for i in sorted(library, key=lambda i: not fits(library[i], left))}, {}
     now, shown, about = now or time.time(), shown or {}, topics(library)
-    holders = {}  # {word: videos with it}
-    for i, own in about.items():
-        for w in own:
-            holders.setdefault(w, []).append(i)
     boost, habits = _timely(found, when or {}, now)
     channels, categories, alike = dict.fromkeys(subscribed, SUBSCRIBED), {}, {}
     for n, (vid, letter) in enumerate(found):
@@ -110,7 +107,7 @@ def ranked(library, found, subscribed, shown=None, now=None, when=None, left=Non
             worth = WORTH[letter] * 0.97 ** n * boost.get(vid, 1)
             channels[v.source or v.channel] = channels.get(v.source or v.channel, 0) + worth
             categories[v.category] = categories.get(v.category, 0) + worth
-            for w, x in _with_akin(vid, about, holders).items():
+            for w, x in about[vid].items():
                 alike.setdefault(w, []).append((vid, worth * x))
     channels, categories = ({k: liking(x) for k, x in d.items() if k} for d in (channels, categories))
     seen, follows, usual = dict(reversed(found)), set(subscribed), _usual_views(library)
@@ -154,20 +151,6 @@ def ranked(library, found, subscribed, shown=None, now=None, when=None, left=Non
             times[reasons[i]] += 1
             few[i] = reasons[i]
     return {i: library[i] for i in order}, few
-
-
-def _with_akin(vid, about, holders):
-    """The words of a video, and with less weight those of the five titles most like it."""
-    near = Counter()
-    for w, x in about[vid].items():
-        for i in holders[w]:
-            near[i] += x * about[i][w]
-    del near[vid]
-    found = Counter(about[vid])
-    for i, alike in near.most_common(5):
-        for w, x in about[i].items():
-            found[w] += AKIN * alike * x
-    return found
 
 
 def related(video, library, about, left=None):

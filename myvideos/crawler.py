@@ -106,23 +106,24 @@ def fill_titles(store, video_info=youtube.video_info):
 
 
 def fill_details(store, details=youtube.details):
-    """Look up the date, length and views of one video that lacks them: recommended ones first, those that only lack views last."""
+    """Look up the date, length, views and description of one video that lacks them: recommended ones first, those that only lack a description last."""
     now = int(time.time())
     with store.read() as db:
-        row = db.execute("""SELECT id FROM videos WHERE state = 'ok' AND problem = 0 AND (published = 0 OR duration = 0 OR youtube_views = 0)
-                            AND next_details <= ? ORDER BY recommended DESC, (published = 0 OR duration = 0) DESC, seq DESC LIMIT 1""", (now,)).fetchone()
+        row = db.execute("""SELECT id, published = 0 OR duration = 0 OR youtube_views = 0 AS missing FROM videos WHERE state = 'ok' AND problem = 0 AND (published = 0 OR duration = 0 OR youtube_views = 0 OR about IS NULL)
+                            AND next_details <= ? ORDER BY recommended DESC, (published = 0 OR duration = 0) DESC, youtube_views = 0 DESC, seq DESC LIMIT 1""", (now,)).fetchone()
     if not row:
         return False
-    length = published = views = 0
+    length, published, views, about = 0, 0, 0, None
     try:
-        length, published, views = details(row["id"])
+        length, published, views, about = details(row["id"])
     except youtube.YouTubeError as e:  # says nothing about whether children can play it, so it stays visible
         log.warning("%s: no date or length yet (%s)", row["id"], e)
-    with store.write() as db:  # YouTube sometimes leaves the date out: ask again tomorrow
+    # A description alone can wait until the list is loaded anew for another reason. YouTube sometimes leaves the date out: ask again tomorrow
+    with store.write() if row["missing"] else store.read() as db:
         db.execute("""UPDATE videos SET duration = CASE duration WHEN 0 THEN ? ELSE duration END,
                       published = CASE published WHEN 0 THEN ? ELSE published END,
-                      youtube_views = MAX(youtube_views, ?), next_details = ? WHERE id = ?""",
-                   (length, published, views, now + 86400, row["id"]))
+                      youtube_views = MAX(youtube_views, ?), about = COALESCE(?, about), next_details = ? WHERE id = ?""",
+                   (length, published, views, about, now + 86400, row["id"]))
     return True
 
 

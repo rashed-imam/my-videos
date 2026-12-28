@@ -499,13 +499,33 @@ class DetailsTest(Base):
             asked.append(vid)
             if vid == B:
                 raise youtube.YouTubeError("Sign in to confirm")
-            return 24, 1000, 1234567
+            return 24, 1000, 1234567, "All on owls"
         with self.assertLogs("crawler"):
             self.assertEqual([crawler.fill_details(self.store, details) for _ in range(3)], [True, True, False])
         library = self.store.library()
         self.assertEqual(asked, [B, A])  # recommended first, and a failure is not repeated at once
         self.assertIn(B, library)  # a failed lookup never hides a video
-        self.assertEqual((library[A].duration, library[A].published, library[A].views), (24, 1000, 1234567))
+        self.assertEqual((library[A].duration, library[A].published, library[A].views, library[A].about), (24, 1000, 1234567, "All on owls"))
+
+    def test_only_the_description_is_missing(self):  # as for every video after the update to 2.10
+        self.store.add_video(A)
+        full = lambda vid: (24, 1000, 5, "Owls")
+        crawler.fill_details(self.store, full)
+        with self.store.read() as db:
+            db.execute("UPDATE videos SET about = NULL, next_details = 0")
+        before = self.store.revision()
+        self.assertEqual([crawler.fill_details(self.store, full) for _ in range(2)], [True, False])
+        self.assertEqual(self.store.revision(), before)  # thousands of them must not reload the list each time
+        with self.store.read() as db:
+            self.assertEqual(db.execute("SELECT about FROM videos").fetchone()[0], "Owls")
+
+    def test_about(self):
+        self.assertEqual(youtube.about("Meet the owls!\n\nMore: https://t.co/x #owls @zoo  www.zoo.com by night"), "Meet the owls! More: by night")
+        plain, told = (Video(A, "Night flight", "", "Zoo", False, 60, about=x) for x in ("", "How owls hunt mice"))
+        self.assertEqual(search.find({A: plain}, "owls")[0], [])
+        self.assertEqual(search.find({A: told}, "owls hunt")[0], [told])  # by its description
+        self.assertEqual(search.suggest({A: told}, "ow"), [])  # which children never see
+        self.assertNotIn("owls", pages.card(told))
 
     def test_ago(self):
         with mock.patch("myvideos.pages.time.time", return_value=100 * 86400):
